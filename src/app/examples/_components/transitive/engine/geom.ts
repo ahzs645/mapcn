@@ -84,6 +84,21 @@ export function getRadiusFromAngleChord(angleR: number, chordLen: number): numbe
   return chordLen / 2 / Math.sin(angleR / 2);
 }
 
+/** Interior angle at B of the path A→B→C, in radians. Port of `util.angleFromThreePoints`. */
+export function angleFromThreePoints(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+): number {
+  const c = distance(ax, ay, bx, by);
+  const a = distance(bx, by, cx, cy);
+  const b = distance(ax, ay, cx, cy);
+  return Math.acos((a * a + c * c - b * b) / (2 * a * c));
+}
+
 /** atan2 variant matching transitive's `getVectorAngle` exactly. */
 export function getVectorAngle(x: number, y: number): number {
   let t = Math.atan(y / x);

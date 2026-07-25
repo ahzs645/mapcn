@@ -119,6 +119,7 @@ export const DEFAULT_BANDS: Band[] = [
       angleConstraint: 45,
       gridCellSize: 25,
       mergeVertexThreshold: 900,
+      internalVertexFactor: 1e6,
       collapseTransferThreshold: COLLAPSE,
     },
   },
@@ -128,6 +129,7 @@ export const DEFAULT_BANDS: Band[] = [
       angleConstraint: 45,
       gridCellSize: 25,
       mergeVertexThreshold: 400,
+      internalVertexFactor: 1e6,
       collapseTransferThreshold: COLLAPSE,
     },
   },
@@ -137,6 +139,12 @@ export const DEFAULT_BANDS: Band[] = [
       angleConstraint: 45,
       gridCellSize: 25,
       mergeVertexThreshold: 100,
+      // 0 ⇒ every pass-through stop becomes a graph vertex, so the schematic
+      // bends through the corridor's stations instead of collapsing each run to
+      // a single elbow. This is what transitive's own 45° profile story uses,
+      // and the two low-zoom bands keep its 1e6 (promote none) to stay legible
+      // when the whole network is only a few hundred pixels wide.
+      internalVertexFactor: 0,
       collapseTransferThreshold: COLLAPSE,
     },
   },
@@ -357,7 +365,10 @@ function resolveFrame(
     });
   }
 
-  // 6. pass-through stop dots (transitive's `stops_pattern`, hidden below 1.5)
+  // 6. pass-through stop dots (transitive's `stops_pattern`, hidden below 1.5).
+  //    A pass-through stop is either still an internal point of an edge, or —
+  //    once `createInternalVertexPoints` has promoted it — a graph vertex that
+  //    terminates no segment. Both draw the same dot.
   const dots: FrameDot[] = [];
   if (scale >= 1.5) {
     const seen = new Set<string>();
@@ -376,6 +387,24 @@ function resolveFrame(
           radiusPx: patternRadius * 2,
           journeyIds: journeyIdsOf(rEdge),
         });
+      });
+    }
+
+    for (const vertex of network.graph.vertices) {
+      const point = vertex.point;
+      if (point.type === "PLACE" || point.containsSegmentEndPoint()) continue;
+      const coords = [...(endpoints.get(point)?.values() ?? [])];
+      if (coords.length === 0) continue;
+      // the lanes converge here, so the centre of their endpoints is the stop
+      const centre = {
+        x: coords.reduce((a, c) => a + c.x, 0) / coords.length,
+        y: coords.reduce((a, c) => a + c.y, 0) / coords.length,
+      };
+      dots.push({
+        id: `v-${point.id}`,
+        center: ll(centre),
+        radiusPx: patternRadius * 2,
+        journeyIds: [...(pointJourneys.get(point) ?? [])],
       });
     }
   }
