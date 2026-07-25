@@ -1,4 +1,11 @@
-import type { LngLat } from "./types";
+/**
+ * Style scales, ported from transitive.js `lib/styler/styles.js`.
+ *
+ * Everything is denominated in pixels and driven by `scale`, transitive's
+ * zoom-independent size parameter (domain [0.25, 1, 4]).
+ */
+
+import type { MarkerStyle } from "./engine/render";
 
 export function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value));
@@ -8,10 +15,7 @@ export function lerp(start: number, end: number, progress: number): number {
   return start + (end - start) * progress;
 }
 
-/**
- * Port of transitive.js `utils.pixels(scale, min, normal, max)` —
- * piecewise-linear interpolation across the scale domain [0.25, 1, 4].
- */
+/** Port of transitive's `utils.pixels(scale, min, normal, max)`. */
 export function pixels(
   scale: number,
   min: number,
@@ -24,28 +28,7 @@ export function pixels(
   return normal + (max - normal) * ((scale - 1) / 3);
 }
 
-/**
- * Linear morph from schematic geometry (progress 0) to geographic geometry
- * (progress 1). Mirrors transitive's two zoomFactor regimes (schematic at
- * minScale 0, geographic at minScale 1.5) but as a smooth crossfade so stops
- * and lines glide between the two layouts instead of hard-swapping.
- */
-export function zoomToProgress(zoom: number): number {
-  return clamp01((zoom - 13.8) / 1.6);
-}
-
-/** Component-wise lerp between two lng/lat coordinates. */
-export function lerpLngLat(from: LngLat, to: LngLat, progress: number): LngLat {
-  return [
-    from[0] + (to[0] - from[0]) * progress,
-    from[1] + (to[1] - from[1]) * progress,
-  ];
-}
-
-/**
- * Map MapLibre zoom into transitive's `scale` domain so the `pixels()`
- * formula can drive marker / line / font sizes consistently.
- */
+/** MapLibre zoom → transitive `scale`. */
 export function zoomToScale(zoom: number): number {
   if (zoom <= 11) return 0.25;
   if (zoom >= 16) return 4;
@@ -53,36 +36,57 @@ export function zoomToScale(zoom: number): number {
   return 1 + ((zoom - 13) / 3) * (4 - 1);
 }
 
-export const STOP_RADIUS = (scale: number) => pixels(scale, 4, 6, 9);
-export const MAJOR_STOP_RADIUS = (scale: number) => pixels(scale, 6, 9, 13);
-export const STOP_STROKE = (scale: number) => pixels(scale, 1, 2, 3);
-export const STOP_FONT = (scale: number) => pixels(scale, 10, 12, 16);
-export const PLACE_FONT = (scale: number) => pixels(scale, 11, 13, 17);
-export const RAIL_WIDTH = (scale: number) => pixels(scale, 6, 10, 14);
-export const BUS_WIDTH = (scale: number) => pixels(scale, 4, 7, 10);
-export const WALK_WIDTH = (scale: number) => pixels(scale, 3, 5, 7);
-export const ROUTE_BADGE_FONT = (scale: number) => pixels(scale, 10, 12, 15);
+/**
+ * Schematic (0) → geographic (1). transitive.js hard-swaps between its two
+ * zoomFactor regimes and rebuilds the network; we keep one graph and crossfade
+ * its two renderings so the transition reads as a morph on a slippy map.
+ */
+export function zoomToProgress(zoom: number): number {
+  return clamp01((zoom - 13.8) / 1.6);
+}
+
+/**
+ * Stroke widths. transitive's `segments['stroke-width']` is a constant 10px for
+ * rail, which does not suit a slippy map, so we use its zoom-aware `envelope`
+ * scale for the drawn width too. The bundle offset base stays `width - 2`,
+ * exactly as `RenderedEdge.computeLineWidth` computes it, which keeps the lane
+ * pitch at 1.2 × (width − 2) — tight, touching lanes at every zoom.
+ */
+export function strokeWidthPx(scale: number, mode: number | null, type: string): number {
+  if (type === "WALK") return pixels(scale, 3, 5, 8);
+  if (mode === 3) return pixels(scale, 4, 6, 10);
+  return pixels(scale, 6, 10, 14);
+}
+
+export function offsetBasePx(strokeWidth: number): number {
+  return Math.max(1, strokeWidth - 2);
+}
+
+/** `stops_pattern` radius — half-width of a pass-through stop dot. */
+export const PATTERN_RADIUS = (scale: number) => pixels(scale, 1, 2, 4);
+/** `stops_merged['marker-padding']` */
+export const MARKER_PADDING = 3;
+/** `stops_merged.r` — fixed radius used for plain board/alight markers. */
+export const MERGED_RADIUS = (scale: number) => pixels(scale, 8, 12, 16);
 export const PLACE_RADIUS = (scale: number) => pixels(scale, 9, 12, 17);
 
+export const STOP_FONT = (scale: number) => pixels(scale, 10, 12, 16);
+export const PLACE_FONT = (scale: number) => pixels(scale, 11, 13, 17);
+export const ROUTE_BADGE_FONT = (scale: number) => pixels(scale, 10, 12, 15);
+
+/**
+ * Station marker sizing.
+ *
+ * `floored` fits the marker to the lane bundle but never lets it shrink below
+ * the styler's circle, so an interchange only becomes a pill once its bundle is
+ * genuinely wider than a station marker — three or more lanes at these stroke
+ * widths. `fitted` is the 2014 demo's rule: bundle-only, no floor, which turns
+ * a two-lane interchange into a marker *smaller* than the plain stops around
+ * it. Floored everywhere is the better default; fitted is kept for comparing
+ * against that build.
+ */
+export const MARKER_STYLE: MarkerStyle = "floored";
+
+export const WALK_COLOR = "#86cdf9";
 export const NOT_FOCUSED_COLOR = "#cdd2d8";
 export const NOT_FOCUSED_STROKE = "#a0a4ab";
-
-export function dimColor(color: string, focused: boolean): string {
-  return focused ? color : NOT_FOCUSED_COLOR;
-}
-
-export function metersPerPixel(latitude: number, zoom: number): number {
-  return (156543.03392 * Math.cos((latitude * Math.PI) / 180)) / 2 ** zoom;
-}
-
-export function haversineMeters(a: LngLat, b: LngLat): number {
-  const R = 6371000;
-  const phi1 = (a[1] * Math.PI) / 180;
-  const phi2 = (b[1] * Math.PI) / 180;
-  const dphi = ((b[1] - a[1]) * Math.PI) / 180;
-  const dlambda = ((b[0] - a[0]) * Math.PI) / 180;
-  const h =
-    Math.sin(dphi / 2) ** 2 +
-    Math.cos(phi1) * Math.cos(phi2) * Math.sin(dlambda / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(h));
-}

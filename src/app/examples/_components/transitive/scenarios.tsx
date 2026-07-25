@@ -1,135 +1,93 @@
 "use client";
 
 /**
- * Engine scenario explorer — shared by the published `/examples/transitive`
- * sidebar and the internal `/dev/transitive-engine` page.
+ * Engine scenario explorer — shared by the `/examples/transitive` sidebar and
+ * the internal `/dev/transitive-engine` page.
  *
- * Each scenario runs a crafted dataset through the REAL bundling engine
- * (`./engine/bundle`) and renders the schematic frame as SVG (no map / no morph)
- * so each gap we ported from transitive.js is visible via a before→after toggle:
- *   - computeLaneOffsets  → G1 alignment bundling + G3 lane ordering
- *   - offsetPolyline      → G2 per-end taper + G5/G6 miter corners
- *   - pruneEdges          → G7 degree-2 chain fusion
- *   - clusterStops        → G8 nearby-stop clustering
+ * Each scenario runs the REAL dataset through the REAL engine with one layout
+ * stage turned on or off, and draws the result as a static SVG (no map, no
+ * morph), so the contribution of each stage is visible as a before → after:
+ *
+ *   - schematic → `Edge.calculateGeometry` angle constraint + elbow
+ *   - bundle    → `Graph.apply2DOffsets` alignment bundling + lane ordering
+ *   - cluster   → `PointClusterMap` nearby-stop merging
  */
 
 import { useMemo, useState } from "react";
 
-import {
-  clusterStops,
-  computeLaneOffsets,
-  offsetPolyline,
-  pruneEdges,
-  toMetric,
-} from "./engine/bundle";
-import type { LngLat, RenderedEdge } from "./types";
+import { conveyalProfileData } from "./conveyal-profile";
+import { transitiveData } from "./data";
+import { distance, type Vec } from "./engine/geom";
+import { Network, type RegimeOptions } from "./engine/network";
+import { constructMergedMarker, renderSchematic } from "./engine/render";
+import type { TransitiveData } from "./types";
 
-/** The default canvas: the live MapLibre DC network, not a crafted demo. */
+/** The default canvas: the live MapLibre network, not a static demo. */
 export const LIVE_SCENARIO_ID = "live";
-
-export type Gap = "G1" | "G2" | "G3" | "G5" | "G6" | "G7" | "G8";
-
-type DemoStop = { id: string; pos: LngLat; name?: string };
-type DemoRoute = {
-  id: string;
-  color: string;
-  width: number;
-  stops: string[];
-  /** schematic coords; `anchors` maps each stop to its coord index */
-  coords: LngLat[];
-  anchors?: number[];
-};
 
 export type Scenario = {
   id: string;
   name: string;
-  gaps: Gap[];
+  gaps: string[];
   blurb: string;
   toggleLabel: string;
-  stops: DemoStop[];
-  routes: DemoRoute[];
+  /** engine options with the feature enabled / disabled */
+  on: RegimeOptions;
+  off: RegimeOptions;
+  /** when true the scenario is driven by the threshold slider instead */
+  slider?: boolean;
+  /** dataset to run; defaults to the bundled example */
+  data?: TransitiveData;
 };
 
-// helper to lay coords near DC so the metric frame (lat0≈38.9) is well-conditioned
-const P = (x: number, y: number): LngLat => [-77.05 + x * 0.004, 38.89 + y * 0.004];
+const BASE: RegimeOptions = {
+  angleConstraint: 45,
+  gridCellSize: 25,
+  mergeVertexThreshold: 0,
+};
 
 export const SCENARIOS: Scenario[] = [
   {
-    id: "bundle",
-    name: "Cross-corridor bundle",
-    gaps: ["G1", "G2", "G3"],
+    id: "schematic",
+    name: "Derived schematic",
+    gaps: ["G1"],
     blurb:
-      "Red arrives from a different corridor (down from Farragut) but is collinear with the Orange/Blue trunk into the hub. Alignment bundling makes it a true 3rd lane; the per-end taper keeps it connected to its own terminal.",
-    toggleLabel: "Alignment bundling (vs corridor grouping)",
-    stops: [
-      { id: "ros", pos: P(0, 2), name: "Rosslyn" },
-      { id: "far", pos: P(3, 5), name: "Farragut" },
-      { id: "hub", pos: P(7, 2), name: "Metro Center" },
-      { id: "uni", pos: P(11, 2), name: "Union" },
-    ],
-    routes: [
-      { id: "BLUE", color: "#2f7fbd", width: 1, stops: ["ros", "hub"], coords: [P(0, 2), P(7, 2)] },
-      { id: "ORANGE", color: "#f08d32", width: 1, stops: ["ros", "hub"], coords: [P(0, 2), P(7, 2)] },
-      {
-        id: "RED",
-        color: "#df4638",
-        width: 1,
-        stops: ["far", "hub", "uni"],
-        coords: [P(3, 5), P(5, 2), P(7, 2), P(11, 2)],
-        anchors: [0, 2, 3],
-      },
-    ],
+      "The octolinear layout is computed, not authored. Each edge's two endpoint angles are snapped to a multiple of the angle constraint and joined by a single elbow. Turn the constraint off and you get the raw vertex-to-vertex geometry the data actually contains.",
+    toggleLabel: "45° angle constraint (vs unconstrained)",
+    on: BASE,
+    off: { ...BASE, angleConstraint: 1 },
   },
   {
-    id: "prune",
-    name: "Pass-through chain",
-    gaps: ["G7"],
+    id: "bundle",
+    name: "Alignment bundling",
+    gaps: ["G2", "G3", "G4"],
     blurb:
-      "A route with several pass-through stops on a shared trunk. Without pruning each stop-pair is its own edge (a chain); pruning fuses the degree-2 run into ONE edge so the whole trunk shares a single alignment and bundles as one lane.",
-    toggleLabel: "Prune degree-2 chains",
-    stops: [
-      { id: "a", pos: P(0, 3), name: "A" },
-      { id: "b", pos: P(2, 3), name: "B" },
-      { id: "c", pos: P(4, 3), name: "C" },
-      { id: "d", pos: P(6, 3), name: "D" },
-      { id: "e", pos: P(8, 3), name: "E" },
-      { id: "a2", pos: P(0, 1) },
-      { id: "e2", pos: P(8, 1) },
-    ],
-    routes: [
-      {
-        id: "RED",
-        color: "#df4638",
-        width: 1,
-        stops: ["a", "b", "c", "d", "e"],
-        coords: [P(0, 3), P(2, 3), P(4, 3), P(6, 3), P(8, 3)],
-      },
-      { id: "BLUE", color: "#2f7fbd", width: 1, stops: ["a2", "e2"], coords: [P(0, 1), P(8, 1)] },
-    ],
+      "Blue and Orange share one graph edge into Metro Center, so they bundle into two lanes ordered by the topological comparison. Red touches the same corner but lies on a different alignment, so it is not pulled into their bundle. Switch bundling off and the two lines draw on top of each other.",
+    toggleLabel: "apply2DOffsets (lane bundling)",
+    on: BASE,
+    off: BASE,
   },
   {
     id: "cluster",
     name: "Nearby stops (clustering)",
-    gaps: ["G8"],
+    gaps: ["G6"],
     blurb:
-      "Several stops sit close together. Drag the threshold up (= zooming out) and PointClusterMap merges them into one marker; drop it (= zooming in) and they split apart again.",
+      "Farragut North and K St NW sit 94 m apart. Drag the threshold up (= zooming out) and PointClusterMap folds them into one MULTI marker, and the walk transfer between them disappears with them; drop it and they split apart again.",
     toggleLabel: "(use the threshold slider)",
-    stops: [
-      { id: "s1", pos: P(0, 2), name: "Start" },
-      { id: "s2", pos: P(3, 2.2), name: "Foggy" },
-      { id: "s3", pos: P(3.4, 1.9), name: "GWU" },
-      { id: "s4", pos: P(3.7, 2.3), name: "K St" },
-      { id: "s5", pos: P(7, 2), name: "Metro" },
-    ],
-    routes: [
-      {
-        id: "ORANGE",
-        color: "#f08d32",
-        width: 1,
-        stops: ["s1", "s2", "s3", "s4", "s5"],
-        coords: [P(0, 2), P(3, 2.2), P(3.4, 1.9), P(3.7, 2.3), P(7, 2)],
-      },
-    ],
+    on: BASE,
+    off: BASE,
+    slider: true,
+  },
+  {
+    id: "conveyal",
+    name: "Conveyal profile dataset",
+    gaps: ["G1", "G5"],
+    blurb:
+      "The 106-stop DC dataset that ships with transitive.js, rendered by the same engine — long runs with pass-through stops, and a three-lane trunk into Metro Center. Because that bundle is wider than a station marker, the interchange stretches into a pill; toggle collapseTransfers to fold the K St NW walk transfer into Farragut North the way conveyal's demo does.",
+    toggleLabel: "collapseTransfers (fold short walk transfers)",
+    data: conveyalProfileData,
+    on: { angleConstraint: 45, gridCellSize: 300, mergeVertexThreshold: 100, collapseTransferThreshold: 150 },
+    off: { angleConstraint: 45, gridCellSize: 300, mergeVertexThreshold: 100 },
   },
 ];
 
@@ -137,67 +95,35 @@ export function getScenario(id: string): Scenario | undefined {
   return SCENARIOS.find((s) => s.id === id);
 }
 
-// build per-stop-pair RenderedEdges from a scenario's routes
-function buildEdges(routes: DemoRoute[]): RenderedEdge[] {
-  const edges: RenderedEdge[] = [];
-  for (const r of routes) {
-    const anchors = r.anchors ?? r.stops.map((_, i) => i);
-    for (let i = 0; i < r.stops.length - 1; i++) {
-      const seg = r.coords.slice(anchors[i], anchors[i + 1] + 1);
-      edges.push({
-        edge_id: `${r.id}__${i}`,
-        pattern_id: r.id,
-        route_id: r.id,
-        from_stop_id: r.stops[i],
-        to_stop_id: r.stops[i + 1],
-        geo: seg,
-        schematic: seg,
-        anchors: [0, seg.length - 1],
-        offset: 0,
-        width: r.width,
-        color: r.color,
-        mode: "transit",
-      });
-    }
-  }
-  return edges;
-}
-
-// naive corridor grouping (the OLD behaviour) — bundles only same stop-pair
-function corridorLaneOffsets(edges: RenderedEdge[]): void {
-  const groups = new Map<string, RenderedEdge[]>();
-  for (const e of edges) {
-    const key = [e.from_stop_id, e.to_stop_id].sort().join("__");
-    const arr = groups.get(key);
-    if (arr) arr.push(e);
-    else groups.set(key, [e]);
-  }
-  for (const arr of groups.values()) {
-    const n = arr.length;
-    arr
-      .sort((a, b) => (a.route_id < b.route_id ? -1 : 1))
-      .forEach((e, i) => {
-        e.fromLane = i - (n - 1) / 2;
-        e.toLane = i - (n - 1) / 2;
-      });
-  }
-}
+export type ScenarioLine = {
+  id: string;
+  color: string;
+  width: number;
+  points: Array<[number, number]>;
+};
 
 export type ScenarioMarker = {
   x: number;
   y: number;
+  w: number;
+  h: number;
+  rx: number;
+  name: string;
   count: number;
-  name?: string;
-  extra: number;
 };
+
 export type ScenarioView = {
-  lines: { edge: RenderedEdge; points: [number, number][] }[];
+  lines: ScenarioLine[];
   markers: ScenarioMarker[];
   W: number;
   H: number;
   edgeCount: number;
-  origEdges: number;
+  vertexCount: number;
 };
+
+const W = 820;
+const H = 380;
+const PAD = 70;
 
 /** Run a scenario through the engine and project it into SVG space. Pure. */
 export function computeScenarioView(
@@ -205,68 +131,117 @@ export function computeScenarioView(
   feature: boolean,
   threshold: number,
 ): ScenarioView {
-  const edges0 = buildEdges(scenario.routes);
-  const edges = scenario.id === "prune" && feature ? pruneEdges(edges0) : edges0;
+  const options: RegimeOptions = scenario.slider
+    ? { ...BASE, mergeVertexThreshold: threshold }
+    : feature
+      ? scenario.on
+      : scenario.off;
 
-  if (scenario.id === "bundle" && !feature) corridorLaneOffsets(edges);
-  else computeLaneOffsets(edges);
+  const network = new Network(scenario.data ?? transitiveData, options);
+  if (scenario.id === "bundle" && !feature) {
+    for (const rEdge of network.renderedEdges) rEdge.clearOffsets();
+  }
 
-  // fit metric bbox → svg
-  const all = edges.flatMap((e) => e.schematic).map(toMetric);
-  const xs = all.map((p) => p[0]);
-  const ys = all.map((p) => p[1]);
-  const minX = Math.min(...xs), maxX = Math.max(...xs);
-  const minY = Math.min(...ys), maxY = Math.max(...ys);
-  const W = 820, H = 380, pad = 60;
-  const sx = (W - 2 * pad) / (maxX - minX || 1);
-  const sy = (H - 2 * pad) / (maxY - minY || 1);
-  const s = Math.min(sx, sy);
-  const r2 = (n: number) => Math.round(n * 100) / 100; // deterministic for SSR
-  const project = (p: LngLat): [number, number] => {
-    const m = toMetric(p);
-    return [r2(pad + (m[0] - minX) * s), r2(H - pad - (m[1] - minY) * s)]; // y up
+  // fit the graph to the canvas, then derive metres-per-pixel from that fit so
+  // the pixel-denominated offsets and corner radius come out at their true size
+  const [min, max] = network.graph.bounds();
+  const spanX = Math.max(max.x - min.x, 1);
+  const spanY = Math.max(max.y - min.y, 1);
+  const metresPerPx = Math.max(spanX / (W - 2 * PAD), spanY / (H - 2 * PAD));
+  const cx = (min.x + max.x) / 2;
+  const cy = (min.y + max.y) / 2;
+  const project = (p: Vec): [number, number] => [
+    round(W / 2 + (p.x - cx) / metresPerPx),
+    round(H / 2 - (p.y - cy) / metresPerPx),
+  ];
+
+  const lines: ScenarioLine[] = [];
+  for (const rEdge of network.renderedEdges) {
+    const route = rEdge.patterns[0]?.route;
+    const width = rEdge.type === "WALK" ? 4 : route?.route_type === 3 ? 7 : 10;
+    const coords = renderSchematic(
+      rEdge.graphEdge,
+      rEdge.fromOffset * (width - 2),
+      rEdge.toOffset * (width - 2),
+      metresPerPx,
+      rEdge.forward,
+    );
+    lines.push({
+      id: `re-${rEdge.id}`,
+      color: route ? route.route_color : "#86cdf9",
+      width,
+      points: coords.map(project),
+    });
+  }
+  lines.sort((a, b) => a.width - b.width);
+
+  const markers: ScenarioMarker[] = [];
+  for (const vertex of network.graph.vertices) {
+    const point = vertex.point;
+    if (point.type === "PLACE") continue;
+    if (!point.containsSegmentEndPoint()) continue;
+    const endpoints: Vec[] = [];
+    for (const edge of vertex.edges) {
+      for (const rEdge of edge.renderedEdges) {
+        const coords = renderSchematic(
+          edge,
+          rEdge.fromOffset * 8,
+          rEdge.toOffset * 8,
+          metresPerPx,
+          rEdge.forward,
+        );
+        const atStart =
+          (edge.fromVertex === vertex && rEdge.forward) ||
+          (edge.toVertex === vertex && !rEdge.forward);
+        endpoints.push(atStart ? coords[0] : coords[coords.length - 1]);
+      }
+    }
+    const widest = Math.max(
+      ...vertex.edges.flatMap((edge) =>
+        edge.renderedEdges.map((r) =>
+          r.type === "WALK" ? 4 : r.patterns[0]?.route.route_type === 3 ? 7 : 10,
+        ),
+      ),
+      0,
+    );
+    const marker = constructMergedMarker(
+      endpoints,
+      point,
+      2,
+      3,
+      9,
+      metresPerPx,
+      "floored",
+      widest,
+    );
+    if (!marker) continue;
+    const c = project(marker.center);
+    const w = marker.width / metresPerPx;
+    const h = marker.height / metresPerPx;
+    markers.push({
+      x: round(c[0] - w / 2),
+      y: round(c[1] - h / 2),
+      w: round(w),
+      h: round(h),
+      rx: round(marker.radius / metresPerPx),
+      name: point.displayName(),
+      count: point.type === "MULTI" ? point.members.length : 1,
+    });
+  }
+
+  return {
+    lines,
+    markers,
+    W,
+    H,
+    edgeCount: network.graph.edges.length,
+    vertexCount: network.graph.vertices.length,
   };
-  const laneWidthM = 11 / s; // ~11px lanes regardless of scenario scale
+}
 
-  const lines = edges.map((e) => {
-    const off = offsetPolyline(
-      e.schematic,
-      (e.fromLane ?? 0) * laneWidthM,
-      (e.toLane ?? 0) * laneWidthM,
-    );
-    return { edge: e, points: off.map(project) };
-  });
-
-  // stops (+ optional clustering for the cluster scenario)
-  let clusterRep = new Map<string, string>();
-  if (scenario.id === "cluster") {
-    clusterRep = clusterStops(
-      scenario.stops.map((st) => ({ id: st.id, pos: st.pos })),
-      threshold,
-    );
-  }
-  const clusters = new Map<string, { ids: string[]; sum: [number, number] }>();
-  for (const st of scenario.stops) {
-    const rep = clusterRep.get(st.id) ?? st.id;
-    const m = toMetric(st.pos);
-    const c = clusters.get(rep);
-    if (c) {
-      c.ids.push(st.id);
-      c.sum = [c.sum[0] + m[0], c.sum[1] + m[1]];
-    } else clusters.set(rep, { ids: [st.id], sum: [m[0], m[1]] });
-  }
-  const markers: ScenarioMarker[] = [...clusters.values()].map((c) => {
-    const cx = c.sum[0] / c.ids.length;
-    const cy = c.sum[1] / c.ids.length;
-    const px = r2(pad + (cx - minX) * s);
-    const py = r2(H - pad - (cy - minY) * s);
-    const names = c.ids
-      .map((id) => scenario.stops.find((st) => st.id === id)?.name)
-      .filter(Boolean) as string[];
-    return { x: px, y: py, count: c.ids.length, name: names[0], extra: names.length - 1 };
-  });
-
-  return { lines, markers, W, H, edgeCount: edges.length, origEdges: edges0.length };
+/** round for deterministic SSR/CSR markup */
+function round(n: number): number {
+  return Math.round(n * 100) / 100;
 }
 
 /** Presentational SVG for a computed scenario view. */
@@ -283,7 +258,6 @@ export function ScenarioCanvas({
       className={className}
       style={{ background: "#fafafa" }}
     >
-      {/* light grid */}
       {Array.from({ length: 9 }).map((_, i) => (
         <line
           key={`v${i}`}
@@ -294,34 +268,35 @@ export function ScenarioCanvas({
           stroke="#eee"
         />
       ))}
-      {view.lines.map((l) => (
+      {view.lines.map((line) => (
         <polyline
-          key={l.edge.edge_id}
-          points={l.points.map((p) => p.join(",")).join(" ")}
+          key={line.id}
+          points={line.points.map((p) => p.join(",")).join(" ")}
           fill="none"
-          stroke={l.edge.color}
-          strokeWidth={9}
-          strokeLinecap="round"
+          stroke={line.color}
+          strokeWidth={line.width}
+          strokeLinecap="butt"
           strokeLinejoin="round"
           opacity={0.95}
         />
       ))}
       {view.markers.map((m, i) => (
         <g key={i}>
-          <circle
-            cx={m.x}
-            cy={m.y}
-            r={m.count > 1 ? 9 : 6}
+          <rect
+            x={m.x}
+            y={m.y}
+            width={m.w}
+            height={m.h}
+            rx={m.rx}
+            ry={m.rx}
             fill="#fff"
             stroke={m.count > 1 ? "#0b1f4d" : "#333"}
             strokeWidth={m.count > 1 ? 3 : 2}
           />
-          {m.name && (
-            <text x={m.x + 11} y={m.y + 4} fontSize={12} fill="#333">
-              {m.name}
-              {m.extra > 0 ? ` +${m.extra}` : ""}
-            </text>
-          )}
+          <text x={m.x + m.w + 6} y={m.y + m.h / 2 + 4} fontSize={11} fill="#333">
+            {m.name}
+            {m.count > 1 ? ` +${m.count - 1}` : ""}
+          </text>
         </g>
       ))}
     </svg>
@@ -329,9 +304,9 @@ export function ScenarioCanvas({
 }
 
 /**
- * Self-contained scenario demo for the example map area: the SVG canvas plus a
- * floating before/after control (toggle or threshold slider) and an edge-count
- * readout. Mount with `key={scenarioId}` so the control state resets per scenario.
+ * Self-contained scenario demo: the SVG canvas plus a floating before/after
+ * control and a graph-size readout. Mount with `key={scenarioId}` so the
+ * control state resets when the scenario changes.
  */
 export function ScenarioExplorer({ scenarioId }: { scenarioId: string }) {
   const scenario = getScenario(scenarioId);
@@ -349,7 +324,6 @@ export function ScenarioExplorer({ scenarioId }: { scenarioId: string }) {
     <div className="relative flex h-full w-full items-center justify-center bg-[#fafafa] p-4">
       <ScenarioCanvas view={view} className="h-auto w-full max-w-[820px]" />
 
-      {/* before/after control */}
       <div className="absolute left-4 top-4 z-10 max-w-[min(20rem,calc(100%-2rem))] rounded-lg border border-border/60 bg-background/90 p-3 shadow-sm backdrop-blur">
         <div className="text-xs font-semibold text-foreground">
           {scenario.name}{" "}
@@ -357,7 +331,7 @@ export function ScenarioExplorer({ scenarioId }: { scenarioId: string }) {
             {scenario.gaps.join(" ")}
           </span>
         </div>
-        {scenario.id === "cluster" ? (
+        {scenario.slider ? (
           <label className="mt-2 block text-xs">
             <span className="font-medium text-foreground">
               Cluster threshold (zoom out →): {threshold} m
@@ -365,7 +339,8 @@ export function ScenarioExplorer({ scenarioId }: { scenarioId: string }) {
             <input
               type="range"
               min={0}
-              max={250}
+              max={900}
+              step={10}
               value={threshold}
               onChange={(e) => setThreshold(Number(e.target.value))}
               className="mt-1 w-full accent-primary"
@@ -384,11 +359,12 @@ export function ScenarioExplorer({ scenarioId }: { scenarioId: string }) {
         )}
       </div>
 
-      {/* edge-count readout */}
       <div className="absolute bottom-4 right-4 z-10 rounded-md bg-background/90 px-2.5 py-1 text-[11px] text-muted-foreground shadow-sm backdrop-blur">
-        edges rendered: <b className="text-foreground">{view.edgeCount}</b>
-        {scenario.id === "prune" && <> (unpruned: {view.origEdges})</>}
+        graph: <b className="text-foreground">{view.vertexCount}</b> vertices ·{" "}
+        <b className="text-foreground">{view.edgeCount}</b> edges
       </div>
     </div>
   );
 }
+
+export { distance };

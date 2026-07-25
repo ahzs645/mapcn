@@ -11,6 +11,7 @@ export type TransitRoute = {
   route_id: string;
   route_short_name: string;
   route_long_name: string;
+  /** GTFS route_type — 1 rail, 3 bus. Buses share a rendered edge; rail does not. */
   route_type: number;
   route_color: string;
 };
@@ -18,7 +19,13 @@ export type TransitRoute = {
 export type Pattern = {
   pattern_id: string;
   route_id: string;
-  stops: Array<{ stop_id: string }>;
+  /**
+   * Stops in travel order. `geometry` is the real-world alignment leading INTO
+   * this stop from the previous one, so the first entry never carries geometry
+   * (this mirrors transitive.js's `interStopGeometry`). No schematic
+   * coordinates: the schematic is derived by the engine.
+   */
+  stops: Array<{ stop_id: string; geometry?: LngLat[] }>;
 };
 
 export type Place = {
@@ -28,16 +35,12 @@ export type Place = {
   place_lon: number;
 };
 
+export type SegmentEndpoint =
+  | { type: "PLACE"; place_id: string }
+  | { type: "STOP"; stop_id: string };
+
 export type JourneySegment =
-  | {
-      type: "WALK";
-      from:
-        | { type: "PLACE"; place_id: string }
-        | { type: "STOP"; stop_id: string };
-      to:
-        | { type: "PLACE"; place_id: string }
-        | { type: "STOP"; stop_id: string };
-    }
+  | { type: "WALK"; from: SegmentEndpoint; to: SegmentEndpoint }
   | {
       type: "TRANSIT";
       pattern_id: string;
@@ -57,42 +60,4 @@ export type TransitiveData = {
   patterns: Pattern[];
   places: Place[];
   journeys: Journey[];
-};
-
-export type PatternGeometry = {
-  geo: LngLat[];
-  schematic: LngLat[];
-  anchors: number[];
-};
-
-export type RenderedEdge = {
-  edge_id: string;
-  pattern_id: string;
-  route_id: string;
-  from_stop_id: string;
-  to_stop_id: string;
-  geo: LngLat[];
-  schematic: LngLat[];
-  anchors: number[];
-  offset: number;
-  width: number;
-  color: string;
-  mode: "transit" | "walk";
-  dashArray?: [number, number];
-  /** true for place→stop connectors (revealed by zoom), not transfer walks */
-  placeWalk?: boolean;
-  /**
-   * Lane index at each end, from alignment bundling (apply2DOffsets port).
-   * Per-END so a line can taper from a bundled lane to lane-0 at a terminal.
-   * Multiply by lane width to get the perpendicular offset baked at render time.
-   */
-  fromLane?: number;
-  toLane?: number;
-};
-
-export type EdgeGroup = {
-  key: string;
-  from_stop_id: string;
-  to_stop_id: string;
-  edges: RenderedEdge[];
 };
