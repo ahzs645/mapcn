@@ -22,6 +22,7 @@
  */
 
 import {
+  angleFromThreePoints,
   ccw,
   distance,
   forward,
@@ -364,6 +365,10 @@ export class Edge {
   segmentType: SegmentType;
   pathSegments: PathSegment[] = [];
   renderedEdges: RenderedEdge[] = [];
+  /** the group of edges sharing these two vertices (see EdgeGroup) */
+  edgeGroup: EdgeGroup | null = null;
+  /** true for sub-edges produced by `splitEdgeAtInternalPoints` */
+  isInternal = false;
 
   /** real-world geometry from → to, mercator metres (undefined ⇒ straight) */
   geomCoords: Vec[] | null = null;
@@ -658,7 +663,10 @@ export class Edge {
     let angleD = Math.round((angle * 180) / Math.PI);
     if (angleD > 90) angleD -= 180;
     if (angleD <= -90) angleD += 180;
-    if (angleD === 90) return `90_x${Math.round(x)}`;
+    // NB: the vertical case is keyed on the raw x, not a rounded one — upstream
+    // rounds only the y-intercept, and rounding x too silently bundles vertical
+    // alignments up to a metre apart whenever the grid is not snapping.
+    if (angleD === 90) return `90_x${x}`;
     return `${angleD}_y${Math.round(y - x * Math.tan(angle))}`;
   }
 
@@ -714,6 +722,87 @@ export class Edge {
   }
 }
 
+// ── edge groups ──────────────────────────────────────────────────────────────
+
+/**
+ * Port of `lib/graph/edgegroup.js` — the edges that share the same two vertices
+ * and segment type. The group is what decides where *internal* vertices go:
+ * `Network.createInternalVertexPoints` asks each group for the pass-through
+ * points most worth promoting to real vertices, in priority order, and splits
+ * every edge in the group at the same set of points so the lanes stay parallel.
+ */
+export class EdgeGroup {
+  fromVertex: Vertex;
+  toVertex: Vertex;
+  type: SegmentType;
+  edges: Edge[] = [];
+  /** points present on *every* edge of the group (null until the first add) */
+  commonPoints: NetPoint[] | null = null;
+  private worldLength = 0;
+
+  constructor(fromVertex: Vertex, toVertex: Vertex, type: SegmentType) {
+    this.fromVertex = fromVertex;
+    this.toVertex = toVertex;
+    this.type = type;
+  }
+
+  addEdge(edge: Edge) {
+    this.edges.push(edge);
+    edge.edgeGroup = this;
+    this.worldLength = Math.max(this.worldLength, edge.getWorldLength());
+    if (this.commonPoints === null) {
+      this.commonPoints = edge.pointArray.slice();
+    } else {
+      // NOTE: upstream *concatenates* the intersection onto the running array
+      // rather than replacing it, so a group of >1 edges accumulates duplicate
+      // points and enqueues each of them twice. Intersecting is what the
+      // comment there describes and what the split actually wants.
+      this.commonPoints = this.commonPoints.filter((pt) =>
+        edge.pointArray.includes(pt),
+      );
+    }
+  }
+
+  getWorldLength(): number {
+    return this.worldLength;
+  }
+
+  hasTransit(): boolean {
+    return this.edges.some((edge) => edge.hasTransit());
+  }
+
+  /**
+   * Port of `getInternalVertexPQ` — the group's pass-through points ordered
+   * best-first. The weight favours points that are far from their neighbours
+   * (relative to the run) and that sit on a sharp bend, which is what makes the
+   * promoted vertices the ones that carry the corridor's shape.
+   *
+   * Upstream pulls these off a binary heap, whose order among equal weights is
+   * unspecified; sorting with an index tiebreak keeps the result deterministic
+   * (and therefore keeps server and client renders identical).
+   */
+  internalVertexQueue(): NetPoint[] {
+    const all = [this.fromVertex.point, ...(this.commonPoints ?? []), this.toVertex.point];
+    const scored: Array<{ point: NetPoint; weight: number; index: number }> = [];
+    for (let i = 1; i < all.length - 1; i++) {
+      scored.push({ point: all[i], weight: this.internalVertexWeight(all, i), index: i });
+    }
+    scored.sort((a, b) => b.weight - a.weight || a.index - b.index);
+    return scored.map((s) => s.point);
+  }
+
+  private internalVertexWeight(points: NetPoint[], index: number): number {
+    const { x: x1, y: y1 } = points[index - 1].world;
+    const { x: x2, y: y2 } = points[index].world;
+    const { x: x3, y: y3 } = points[index + 1].world;
+    const inDist = distance(x1, y1, x2, y2);
+    const outDist = distance(x2, y2, x3, y3);
+    const theta = angleFromThreePoints(x1, y1, x2, y2, x3, y3);
+    const edgeLen = this.getWorldLength();
+    return inDist / edgeLen + outDist / edgeLen + Math.abs(Math.PI - theta) / Math.PI;
+  }
+}
+
 // ── alignment bundles ────────────────────────────────────────────────────────
 
 class AlignmentBundle {
@@ -738,7 +827,7 @@ export class Graph {
   vertices: Vertex[] = [];
   edges: Edge[] = [];
   /** edges sharing the same two vertices and segment type */
-  edgeGroups = new Map<string, Edge[]>();
+  edgeGroups = new Map<string, EdgeGroup>();
   private bundleComparisons = new Map<string, number>();
   private currentAlignmentId = "";
 
@@ -770,9 +859,12 @@ export class Graph {
     from.addEdge(edge);
     to.addEdge(edge);
     const key = this.edgeGroupKey(edge, segmentType);
-    const group = this.edgeGroups.get(key);
-    if (group) group.push(edge);
-    else this.edgeGroups.set(key, [edge]);
+    let group = this.edgeGroups.get(key);
+    if (!group) {
+      group = new EdgeGroup(from, to, segmentType);
+      this.edgeGroups.set(key, group);
+    }
+    group.addEdge(edge);
     return edge;
   }
 
@@ -782,6 +874,80 @@ export class Graph {
     for (const segment of edge.pathSegments) segment.removeEdge(edge);
     edge.fromVertex.removeEdge(edge);
     edge.toVertex.removeEdge(edge);
+    // Upstream leaves the edge in its group, so a group emptied by pruning is
+    // still walked by createInternalVertexPoints and can graft sub-edges of a
+    // deleted edge back into the graph. Detaching keeps the groups in step with
+    // `this.edges`.
+    const group = edge.edgeGroup;
+    if (group) {
+      const g = group.edges.indexOf(edge);
+      if (g !== -1) group.edges.splice(g, 1);
+      if (group.edges.length === 0) {
+        for (const [key, value] of this.edgeGroups) {
+          if (value === group) this.edgeGroups.delete(key);
+        }
+      }
+    }
+  }
+
+  /**
+   * Port of `Graph.splitEdgeAtInternalPoints` — promote a set of the edge's
+   * internal points to real vertices, replacing the edge by the N+1 sub-edges
+   * between them. Each sub-edge gets its own share of the parent's per-stop
+   * geometry, and the containing path segments have the sub-edge sequence
+   * spliced in where the parent used to be.
+   */
+  splitEdgeAtInternalPoints(edge: Edge, points: NetPoint[]) {
+    let subEdgePoints: NetPoint[] = [];
+    let fromVertex = edge.fromVertex;
+    let geom: Vec[][] = [];
+    const created: Array<{ fromVertex: Vertex; graphEdge: Edge }> = [];
+
+    const emit = (toVertex: Vertex) => {
+      const newEdge = this.addEdge(subEdgePoints, fromVertex, toVertex, edge.segmentType);
+      if (!newEdge) return;
+      newEdge.isInternal = true;
+      newEdge.copyPathSegments(edge);
+      if (geom.length > 0) newEdge.geomCoords = joinGeom(geom);
+      created.push({ fromVertex, graphEdge: newEdge });
+    };
+
+    edge.pointArray.forEach((point, i) => {
+      if (edge.pointGeom && i < edge.pointGeom.length) geom.push(edge.pointGeom[i]);
+      if (!points.includes(point)) {
+        subEdgePoints.push(point);
+        return;
+      }
+      const newVertex = point.graphVertex ?? this.addVertex(point);
+      newVertex.isInternal = true;
+      emit(newVertex);
+      subEdgePoints = [];
+      fromVertex = newVertex;
+      geom = [];
+    });
+
+    if (edge.pointGeom && edge.pointArray.length < edge.pointGeom.length) {
+      geom.push(edge.pointGeom[edge.pointArray.length]);
+    }
+    emit(edge.toVertex);
+
+    for (const segment of edge.pathSegments) {
+      const indexInSegment = segment.getEdgeIndex(edge);
+      if (indexInSegment === -1) continue;
+      const forwardDir = segment.edges[indexInSegment].forward;
+      const sequence = forwardDir ? created : [...created].reverse();
+      let index = indexInSegment;
+      for (const info of sequence) {
+        segment.insertEdgeAt(
+          index,
+          info.graphEdge,
+          forwardDir ? info.fromVertex : info.graphEdge.toVertex,
+        );
+        index++;
+      }
+    }
+
+    this.removeEdge(edge);
   }
 
   /**
@@ -889,6 +1055,11 @@ export class Graph {
       newEdge.geomCoords = edge1.geomCoords.concat(
         edge2.geomCoords.length > 0 ? edge2.geomCoords.slice(1) : [],
       );
+    }
+    // upstream drops pointGeom here, which leaves any sub-edge later split out
+    // of the merged edge with no real-world geometry at all
+    if (edge1.pointGeom && edge2.pointGeom) {
+      newEdge.pointGeom = [...edge1.pointGeom, ...edge2.pointGeom];
     }
     this.removeEdge(edge1);
     this.removeEdge(edge2);
@@ -1125,6 +1296,20 @@ export class Graph {
       { x: xmax, y: ymax },
     ];
   }
+}
+
+/**
+ * Concatenate consecutive inter-stop geometries into one polyline, dropping the
+ * duplicated junction coordinate. (Upstream concatenates them raw, leaving the
+ * junction coordinate in twice.)
+ */
+export function joinGeom(pointGeom: Vec[][]): Vec[] {
+  const out: Vec[] = [];
+  for (const geom of pointGeom) {
+    if (geom.length === 0) continue;
+    out.push(...(out.length > 0 ? geom.slice(1) : geom));
+  }
+  return out;
 }
 
 function inverseFactor(s1: RenderedEdge, s2: RenderedEdge, vertex: Vertex): number {

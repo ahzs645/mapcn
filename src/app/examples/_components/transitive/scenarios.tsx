@@ -44,6 +44,7 @@ const BASE: RegimeOptions = {
   angleConstraint: 45,
   gridCellSize: 25,
   mergeVertexThreshold: 0,
+  internalVertexFactor: 0,
 };
 
 export const SCENARIOS: Scenario[] = [
@@ -86,8 +87,40 @@ export const SCENARIOS: Scenario[] = [
       "The 106-stop DC dataset that ships with transitive.js, rendered by the same engine — long runs with pass-through stops, and a three-lane trunk into Metro Center. Because that bundle is wider than a station marker, the interchange stretches into a pill; toggle collapseTransfers to fold the K St NW walk transfer into Farragut North the way conveyal's demo does.",
     toggleLabel: "collapseTransfers (fold short walk transfers)",
     data: conveyalProfileData,
-    on: { angleConstraint: 45, gridCellSize: 300, mergeVertexThreshold: 100, collapseTransferThreshold: 150 },
-    off: { angleConstraint: 45, gridCellSize: 300, mergeVertexThreshold: 100 },
+    on: {
+      angleConstraint: 45,
+      gridCellSize: 300,
+      mergeVertexThreshold: 100,
+      internalVertexFactor: 1e6,
+      collapseTransferThreshold: 150,
+    },
+    off: {
+      angleConstraint: 45,
+      gridCellSize: 300,
+      mergeVertexThreshold: 100,
+      internalVertexFactor: 1e6,
+    },
+  },
+  {
+    id: "internal",
+    name: "Internal vertices",
+    gaps: ["G1"],
+    blurb:
+      "transitive.js promotes pass-through stops to real graph vertices before it constrains the angles, so a long run bends through the stations that carry the corridor's shape. Turn it off and the whole run between two segment endpoints is a single edge with a single elbow — the schematic stops tracking the geography. These are transitive's own settings for this dataset (its ProfileWith45DegreeAngles story).",
+    toggleLabel: "createInternalVertexPoints",
+    data: conveyalProfileData,
+    on: {
+      angleConstraint: 45,
+      gridCellSize: 200,
+      mergeVertexThreshold: 0,
+      internalVertexFactor: 0,
+    },
+    off: {
+      angleConstraint: 45,
+      gridCellSize: 200,
+      mergeVertexThreshold: 0,
+      internalVertexFactor: 1e6,
+    },
   },
 ];
 

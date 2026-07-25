@@ -15,6 +15,7 @@ import { distance, forward, type Vec } from "./geom";
 import {
   Edge,
   Graph,
+  joinGeom,
   NetPoint,
   Pattern,
   PathSegment,
@@ -34,6 +35,18 @@ export type RegimeOptions = {
   gridCellSize: number;
   /** mercator metres; stops closer than this merge into one marker (0 disables) */
   mergeVertexThreshold: number;
+  /**
+   * mercator metres of run per promoted pass-through vertex. An edge spanning
+   * `wlen` metres gets `floor(wlen / internalVertexFactor)` of its intermediate
+   * stops promoted to real graph vertices, so a long corridor bends through the
+   * stops that carry its shape instead of collapsing to a single elbow.
+   *
+   * Matches transitive's zoom factor of the same name: a huge value (its
+   * low-zoom default is 1e6) promotes none, and **0 promotes every intermediate
+   * stop** — `floor(wlen / 0)` is `Infinity`, which drains the queue. Defaults
+   * to 1e6 (promote none) when unset.
+   */
+  internalVertexFactor?: number;
   /**
    * mercator metres; a WALK edge shorter than this collapses its two endpoints
    * into one interchange marker (0 disables — the transitive.js @HEAD default,
@@ -195,6 +208,7 @@ export class Network {
     this.populateGraphEdges();
     this.graph.collapseTransfers(this.options.collapseTransferThreshold ?? 0);
     this.graph.pruneVertices();
+    this.createInternalVertexPoints();
     this.graph.snapToGrid(this.options.gridCellSize);
     this.graph.sortVertices();
 
@@ -206,47 +220,77 @@ export class Network {
   }
 
   /**
-   * Port of `PointClusterMap`: fold stops closer than `mergeVertexThreshold`
-   * into a single MULTI point so a zoomed-out map does not draw five markers on
-   * top of each other. Upstream picks candidate pairs off a Voronoi diagram and
-   * hard-codes 100 world-metres; with the small point counts here an all-pairs
-   * union-find over the configured threshold is equivalent and deterministic.
+   * Port of `PointClusterMap`: fold stops that sit on top of each other into a
+   * single MULTI point so a zoomed-out map does not draw five markers in the
+   * same place.
+   *
+   * Two properties of upstream's algorithm matter and are easy to get wrong:
+   *
+   *   - only *neighbouring* pairs are candidates. Upstream takes them off a
+   *     Voronoi diagram; the Gabriel graph used here is a subgraph of the same
+   *     Delaunay triangulation, and unlike d3's link order it does not depend on
+   *     the order the points arrive in, so the result is stable between the
+   *     server and the client render.
+   *   - clusters never chain. If both ends of a short link are already
+   *     clustered, upstream does nothing: two clusters are never fused. An
+   *     all-pairs union-find instead collapses A–B–C into one marker whenever
+   *     the hops are short, even though A and C are far apart — which is how
+   *     Farragut North, Farragut West and K St NW ended up as one station.
+   *
+   * Deviation: upstream hard-codes the distance at 100 world metres and ignores
+   * the `mergeVertexThreshold` it is handed (the constructor takes only the
+   * network). Here the threshold is honoured, so a zoomed-out band can cluster
+   * more aggressively; pass 100 to reproduce transitive exactly.
    */
   private clusterPoints(): NetPoint[] {
     const threshold = this.options.mergeVertexThreshold;
     if (!threshold) return this.baseVertexPoints;
 
     const candidates = [...this.stops.values()].filter((s) => s.used);
-    const parent = new Map<string, string>(candidates.map((s) => [s.id, s.id]));
-    const find = (id: string): string => {
-      const p = parent.get(id)!;
-      if (p === id) return id;
-      const root = find(p);
-      parent.set(id, root);
-      return root;
-    };
+
+    // candidate links: closer than the threshold, and Gabriel-adjacent
+    const links: Array<{ a: NetPoint; b: NetPoint; d: number }> = [];
     for (let i = 0; i < candidates.length; i++) {
       for (let j = i + 1; j < candidates.length; j++) {
         const a = candidates[i];
         const b = candidates[j];
-        if (distance(a.world.x, a.world.y, b.world.x, b.world.y) < threshold) {
-          parent.set(find(a.id), find(b.id));
-        }
+        const d = distance(a.world.x, a.world.y, b.world.x, b.world.y);
+        if (d >= threshold) continue;
+        if (isGabrielPair(a, b, candidates)) links.push({ a, b, d });
+      }
+    }
+    // closest first, so the tightest pair claims a point before a looser one
+    links.sort((l, r) => l.d - r.d || (l.a.id < r.a.id ? -1 : 1));
+
+    const clusterOf = new Map<NetPoint, NetPoint[]>();
+    const clusters: NetPoint[][] = [];
+    for (const { a, b } of links) {
+      const ca = clusterOf.get(a);
+      const cb = clusterOf.get(b);
+      if (ca && cb) continue; // never fuse two clusters
+      if (ca) {
+        ca.push(b);
+        clusterOf.set(b, ca);
+      } else if (cb) {
+        cb.push(a);
+        clusterOf.set(a, cb);
+      } else {
+        const cluster = [a, b];
+        clusters.push(cluster);
+        clusterOf.set(a, cluster);
+        clusterOf.set(b, cluster);
       }
     }
 
-    const groups = new Map<string, NetPoint[]>();
-    for (const stop of candidates) {
-      const root = find(stop.id);
-      const arr = groups.get(root);
-      if (arr) arr.push(stop);
-      else groups.set(root, [stop]);
-    }
-
     const multipoints: NetPoint[] = [];
-    for (const [root, members] of groups) {
-      if (members.length < 2) continue;
-      const multi = new NetPoint(`multi-${root}`, "MULTI", "", members[0].lngLat, members);
+    for (const members of clusters) {
+      const multi = new NetPoint(
+        `multi-${members.map((m) => m.id).join("-")}`,
+        "MULTI",
+        "",
+        members[0].lngLat,
+        members,
+      );
       for (const member of members) member.multipoint = multi;
       multipoints.push(multi);
     }
@@ -301,7 +345,13 @@ export class Network {
                 toVertex,
                 segment.type,
               );
-              if (edge && pointGeom.length > 0) edge.geomCoords = joinGeom(pointGeom);
+              if (edge && pointGeom.length > 0) {
+                // keep the per-stop geometry so createInternalVertexPoints can
+                // hand each sub-edge its own share; joinGeom is the whole-run
+                // fallback for edges that never get split
+                edge.pointGeom = pointGeom;
+                edge.geomCoords = joinGeom(pointGeom);
+              }
             }
             if (edge) {
               segment.addEdge(edge, fromVertex);
@@ -313,6 +363,42 @@ export class Network {
           lastVertex = point.graphVertex;
           internalPoints = [];
         });
+      }
+    }
+  }
+
+  /**
+   * Port of `Network.createInternalVertexPoints` — the stage that gives a
+   * transitive schematic its shape.
+   *
+   * Without it the whole run between two segment endpoints is one graph edge,
+   * so `calculateGeometry` has exactly one elbow to spend on it and a corridor
+   * that turns twice comes out as a straight line with a single kink. Each edge
+   * group gets `floor(worldLength / internalVertexFactor)` of its pass-through
+   * stops promoted to real vertices — chosen by the group's weighting, highest
+   * first — and every edge in the group is split at the same points, so the
+   * lanes keep bending together.
+   */
+  private createInternalVertexPoints() {
+    const factor = this.options.internalVertexFactor ?? 1e6;
+
+    for (const edgeGroup of [...this.graph.edgeGroups.values()]) {
+      const splitPoints: NetPoint[] = [];
+
+      if (edgeGroup.hasTransit()) {
+        // `factor === 0` ⇒ Infinity ⇒ promote every intermediate stop, which is
+        // exactly what transitive's high-zoom regime asks for
+        const newVertexCount = Math.floor(edgeGroup.getWorldLength() / factor);
+        for (const point of edgeGroup.internalVertexQueue()) {
+          if (splitPoints.length >= newVertexCount) break;
+          splitPoints.push(point);
+        }
+      }
+
+      if (splitPoints.length > 0) {
+        for (const edge of [...edgeGroup.edges]) {
+          this.graph.splitEdgeAtInternalPoints(edge, splitPoints);
+        }
       }
     }
   }
@@ -421,19 +507,20 @@ export class Network {
 }
 
 /**
- * Concatenate consecutive inter-stop geometries into one polyline, dropping the
- * duplicated junction coordinate. Upstream keeps only the first sub-geometry
- * when an edge spans several stops (`createInternalVertexPoints`), which loses
- * real-world shape on merged edges; joining is strictly better and matters for
- * the geographic end of the morph.
+ * Is `a`–`b` an edge of the Gabriel graph — i.e. is the circle having `ab` as
+ * its diameter empty of other points? Gabriel edges are a subset of the
+ * Delaunay edges upstream reads off its Voronoi diagram, so this keeps
+ * clustering to genuine neighbours without pulling in a triangulation.
  */
-function joinGeom(pointGeom: Vec[][]): Vec[] {
-  const out: Vec[] = [];
-  for (const geom of pointGeom) {
-    if (geom.length === 0) continue;
-    out.push(...(out.length > 0 ? geom.slice(1) : geom));
+function isGabrielPair(a: NetPoint, b: NetPoint, points: NetPoint[]): boolean {
+  const cx = (a.world.x + b.world.x) / 2;
+  const cy = (a.world.y + b.world.y) / 2;
+  const r = distance(a.world.x, a.world.y, b.world.x, b.world.y) / 2;
+  for (const p of points) {
+    if (p === a || p === b) continue;
+    if (distance(p.world.x, p.world.y, cx, cy) < r) return false;
   }
-  return out;
+  return true;
 }
 
 export type { SegmentType };
