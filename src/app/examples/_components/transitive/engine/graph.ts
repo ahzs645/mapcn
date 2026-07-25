@@ -100,6 +100,13 @@ export class NetPoint {
   containsSegmentEndPoint(): boolean {
     return this.isSegmentEndPoint || this.any((p) => p.isSegmentEndPoint);
   }
+  /** the journey origin / destination place (never collapsed into a transfer) */
+  containsFromPoint(): boolean {
+    return (this.type === "PLACE" && this.id === "from") || this.any((p) => p.id === "from");
+  }
+  containsToPoint(): boolean {
+    return (this.type === "PLACE" && this.id === "to") || this.any((p) => p.id === "to");
+  }
   containsBoardPoint(): boolean {
     return this.isBoardPoint || this.any((p) => p.isBoardPoint);
   }
@@ -406,6 +413,16 @@ export class Edge {
 
   addRenderedEdge(rEdge: RenderedEdge) {
     if (!this.renderedEdges.includes(rEdge)) this.renderedEdges.push(rEdge);
+  }
+
+  /** straight-line vertex-to-vertex length, in mercator metres */
+  getLength(): number {
+    return distance(
+      this.fromVertex.x,
+      this.fromVertex.y,
+      this.toVertex.x,
+      this.toVertex.y,
+    );
   }
 
   hasTransit(): boolean {
@@ -775,6 +792,37 @@ export class Graph {
       }
     }
     return undefined;
+  }
+
+  /**
+   * Port of `NetworkGraph.collapseTransfers` — merge the two endpoints of any
+   * short WALK edge into one MULTI point, so a street transfer between two
+   * adjacent stations reads as a single interchange rather than two markers
+   * joined by a stub.
+   *
+   * This step is live in the 2014 build behind conveyal's public demo (called
+   * from `createGraph` with `gridCellSize / 2`) but is commented out in
+   * transitive.js @HEAD, which is why the demo shows one "Farragut North Area"
+   * node where @HEAD shows two. Off by default to match @HEAD; set
+   * `collapseTransferThreshold` to opt in.
+   */
+  collapseTransfers(threshold: number) {
+    if (!threshold) return;
+    for (const edge of [...this.edges]) {
+      if (
+        edge.getLength() > threshold ||
+        edge.fromVertex.point.containsFromPoint() ||
+        edge.fromVertex.point.containsToPoint() ||
+        edge.toVertex.point.containsFromPoint() ||
+        edge.toVertex.point.containsToPoint()
+      ) {
+        continue;
+      }
+      const allWalk =
+        edge.pathSegments.length > 0 &&
+        edge.pathSegments.every((segment) => segment.type === "WALK");
+      if (allWalk) this.mergeVertices([edge.fromVertex, edge.toVertex]);
+    }
   }
 
   /** Port of `Graph.pruneVertices` — fuse degree-2 pass-through chains. */

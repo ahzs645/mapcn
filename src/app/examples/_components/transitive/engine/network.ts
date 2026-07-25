@@ -33,6 +33,13 @@ export type RegimeOptions = {
   gridCellSize: number;
   /** mercator metres; stops closer than this merge into one marker (0 disables) */
   mergeVertexThreshold: number;
+  /**
+   * mercator metres; a WALK edge shorter than this collapses its two endpoints
+   * into one interchange marker (0 disables — the transitive.js @HEAD default,
+   * where `collapseTransfers` is commented out). The 2014 demo build runs this
+   * at `gridCellSize / 2`.
+   */
+  collapseTransferThreshold?: number;
 };
 
 export type Path = {
@@ -184,6 +191,7 @@ export class Network {
 
     this.graph = new Graph(vertexPoints);
     this.populateGraphEdges();
+    this.graph.collapseTransfers(this.options.collapseTransferThreshold ?? 0);
     this.graph.pruneVertices();
     this.graph.snapToGrid(this.options.gridCellSize);
     this.graph.sortVertices();
