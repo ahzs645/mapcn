@@ -966,11 +966,13 @@ export class Graph {
       const ba = this.bundleComparisons.get(`${bId}_${aId}`);
       if (ba !== undefined) return isOutward * ba;
 
-      const aRoute = a.patterns[0]?.route;
-      const bRoute = b.patterns[0]?.route;
-      if (aRoute && bRoute && aRoute.route_type !== bRoute.route_type) {
-        return aRoute.route_type > bRoute.route_type ? 1 : -1;
-      }
+      // NOTE: upstream has a route_type tiebreak here, but it reads `a.route`
+      // and a RenderedEdge never carries one (only a Pattern does), so the
+      // branch is unreachable and the id fallback below is what actually
+      // orders un-compared lanes. Resolving it to `a.patterns[0].route` — the
+      // obvious "fix" — groups lanes by mode and moves buses to the outside of
+      // a bundle, which visibly disagrees with transitive. Left dead on
+      // purpose; re-enable only as a deliberate styling decision.
       const isForward = a.forward && b.forward ? 1 : -1;
       return isForward * isOutward * (aId < bId ? -1 : 1);
     };
