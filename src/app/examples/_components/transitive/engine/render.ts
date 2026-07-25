@@ -265,6 +265,16 @@ export function constructMergedMarker(
   // The marker never shrinks below the styler's fixed radius (transitive's
   // default `stops_merged.r`), so an ordinary station is a plain circle; it only
   // stretches into a pill when the lanes terminating here are wider than that.
+  //
+  // This is a deliberate hybrid, and the one place the renderer does not match
+  // transitive @HEAD. Upstream's default style resolves `marker-type` to
+  // 'circle' AND supplies a fixed `r`, which short-circuits `constructMergedMarker`
+  // to that radius always — so a six-lane interchange gets the same 24px circle
+  // as a single-lane halt and the lanes poke out of it. The 2014 build sized
+  // markers purely from the endpoint bbox, which spans the bundle but makes a
+  // lone stop tiny. Taking the max of the two gives the bbox behaviour where it
+  // matters and the fixed radius everywhere else. For strict @HEAD parity,
+  // return the fixed circle unconditionally.
   const minSize = fixedRadiusPx * 2 * metresPerPx;
   const r = (patternRadiusPx + markerPaddingPx) * metresPerPx;
   const width = Math.max(maxX - minX + 2 * r, minSize);
