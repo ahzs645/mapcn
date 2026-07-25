@@ -30,7 +30,7 @@ import {
   zoomToProgress,
   zoomToScale,
 } from "./styler";
-import type { LngLat } from "./types";
+import type { LngLat, TransitiveData } from "./types";
 
 /** GTFS route types that get a route badge. transitive's default is buses only. */
 export const LABELED_MODES = [3];
@@ -94,43 +94,75 @@ export type Frame = {
 // Discrete so the graph is stable while panning; the network is rebuilt only on
 // a band change, mirroring transitive's zoomFactor switch.
 
-const BANDS: Array<{ maxZoom: number; options: RegimeOptions }> = [
+export type Band = { maxZoom: number; options: RegimeOptions };
+
+/**
+ * The working band uses transitive's own PointClusterMap constant (100 world
+ * metres) — anything larger starts merging genuinely distinct stations and
+ * distorts the topology, not just the marker count. The two low-zoom bands
+ * loosen it to declutter when the whole network is only a few hundred pixels
+ * wide, which is the same trade transitive makes across its zoomFactor regimes.
+ */
+export const DEFAULT_BANDS: Band[] = [
   {
-    maxZoom: 12,
-    options: { angleConstraint: 45, gridCellSize: 25, mergeVertexThreshold: 800 },
+    maxZoom: 11.5,
+    options: { angleConstraint: 45, gridCellSize: 25, mergeVertexThreshold: 900 },
   },
   {
-    maxZoom: 13,
-    options: { angleConstraint: 45, gridCellSize: 25, mergeVertexThreshold: 300 },
+    maxZoom: 12.5,
+    options: { angleConstraint: 45, gridCellSize: 25, mergeVertexThreshold: 400 },
   },
   {
     maxZoom: Infinity,
-    options: { angleConstraint: 45, gridCellSize: 25, mergeVertexThreshold: 0 },
+    options: { angleConstraint: 45, gridCellSize: 25, mergeVertexThreshold: 100 },
   },
 ];
 
-function bandIndex(zoom: number): number {
-  const index = BANDS.findIndex((b) => zoom < b.maxZoom);
-  return index === -1 ? BANDS.length - 1 : index;
+export type Layout = {
+  networkForZoom: (zoom: number) => Network;
+  buildFrame: (zoom: number, progressOverride?: number) => Frame;
+  journeys: Array<{ id: string; name: string }>;
+};
+
+/**
+ * Bind the engine to a dataset. Nothing about the pipeline is specific to the
+ * bundled example — any transitive.js `TransitiveData` works, which is the whole
+ * point of deriving the schematic rather than authoring it.
+ */
+export function createLayout(
+  data: TransitiveData,
+  bands: Band[] = DEFAULT_BANDS,
+): Layout {
+  const cache = new Map<number, Network>();
+
+  const bandIndex = (zoom: number) => {
+    const index = bands.findIndex((b) => zoom < b.maxZoom);
+    return index === -1 ? bands.length - 1 : index;
+  };
+
+  const networkForZoom = (zoom: number): Network => {
+    const index = bandIndex(zoom);
+    let network = cache.get(index);
+    if (!network) {
+      network = new Network(data, bands[index].options);
+      cache.set(index, network);
+    }
+    return network;
+  };
+
+  return {
+    networkForZoom,
+    buildFrame: (zoom, progressOverride) =>
+      resolveFrame(networkForZoom(zoom), zoom, progressOverride),
+    journeys: data.journeys.map((j) => ({ id: j.journey_id, name: j.journey_name })),
+  };
 }
 
-const networkCache = new Map<number, Network>();
+/** The bundled DC example. */
+const defaultLayout = createLayout(transitiveData);
 
-export function networkForZoom(zoom: number): Network {
-  const index = bandIndex(zoom);
-  let network = networkCache.get(index);
-  if (!network) {
-    network = new Network(transitiveData, BANDS[index].options);
-    networkCache.set(index, network);
-  }
-  return network;
-}
-
-/** All journeys, for the focus control. */
-export const journeys = transitiveData.journeys.map((j) => ({
-  id: j.journey_id,
-  name: j.journey_name,
-}));
+export const networkForZoom = defaultLayout.networkForZoom;
+export const journeys = defaultLayout.journeys;
 
 // ── frame ────────────────────────────────────────────────────────────────────
 
@@ -146,13 +178,21 @@ function journeyIdsOf(rEdge: RenderedEdge): string[] {
   return [...ids];
 }
 
+/** Resolve one frame for the bundled example dataset. */
+export function buildFrame(zoom: number, progressOverride?: number): Frame {
+  return resolveFrame(networkForZoom(zoom), zoom, progressOverride);
+}
+
 /**
  * Resolve one frame. `progressOverride` pins the schematic↔geographic morph
  * (0 or 1) while keeping every pixel-denominated quantity at the given zoom —
  * used by the scenario views and the side-by-side comparison renders.
  */
-export function buildFrame(zoom: number, progressOverride?: number): Frame {
-  const network = networkForZoom(zoom);
+function resolveFrame(
+  network: Network,
+  zoom: number,
+  progressOverride?: number,
+): Frame {
   const scale = zoomToScale(zoom);
   const progress = progressOverride ?? zoomToProgress(zoom);
   const mpp = metresPerPixel(zoom);
