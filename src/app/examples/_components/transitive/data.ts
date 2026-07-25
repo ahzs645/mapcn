@@ -1,4 +1,15 @@
-import type { LngLat, PatternGeometry, TransitiveData } from "./types";
+/**
+ * A small transitive.js dataset (a trimmed copy of the DC "profile" example
+ * that ships with transitive.js: three journey options between 1401 Wilson Blvd
+ * and Union Station).
+ *
+ * Note what is NOT here any more: schematic coordinates. Patterns carry only
+ * their real-world inter-stop geometry, exactly like transitive.js input; the
+ * octolinear layout is computed by `engine/graph.ts`. That is what lets the
+ * component render any transitive dataset rather than this one.
+ */
+
+import type { TransitiveData } from "./types";
 
 export const transitiveData: TransitiveData = {
   stops: [
@@ -73,26 +84,80 @@ export const transitiveData: TransitiveData = {
     {
       pattern_id: "blue-to-union",
       route_id: "BLUE",
-      stops: [{ stop_id: "rosslyn" }, { stop_id: "metro" }],
+      stops: [
+        { stop_id: "rosslyn" },
+        {
+          stop_id: "metro",
+          geometry: [
+            [-77.071954, 38.895493],
+            [-77.0626, 38.8961],
+            [-77.050026, 38.900705],
+            [-77.039482, 38.901366],
+            [-77.031958, 38.901335],
+            [-77.027777, 38.898327],
+          ],
+        },
+      ],
     },
     {
       pattern_id: "orange-to-union",
       route_id: "ORANGE",
-      stops: [{ stop_id: "rosslyn" }, { stop_id: "metro" }],
+      stops: [
+        { stop_id: "rosslyn" },
+        {
+          stop_id: "metro",
+          geometry: [
+            [-77.071954, 38.895493],
+            [-77.0626, 38.8961],
+            [-77.050026, 38.900705],
+            [-77.039482, 38.901366],
+            [-77.031958, 38.901335],
+            [-77.027777, 38.898327],
+          ],
+        },
+      ],
     },
     {
       pattern_id: "red-to-union",
       route_id: "RED",
       stops: [
         { stop_id: "farragut" },
-        { stop_id: "metro" },
-        { stop_id: "union" },
+        {
+          stop_id: "metro",
+          geometry: [
+            [-77.039502, 38.903297],
+            [-77.0382, 38.9023],
+            [-77.034, 38.9013],
+            [-77.027777, 38.898327],
+          ],
+        },
+        {
+          stop_id: "union",
+          geometry: [
+            [-77.027777, 38.898327],
+            [-77.021527, 38.898354],
+            [-77.016312, 38.896121],
+            [-77.006402, 38.89777],
+          ],
+        },
       ],
     },
     {
       pattern_id: "3y-to-k-street",
       route_id: "3Y",
-      stops: [{ stop_id: "quinn" }, { stop_id: "k17" }],
+      stops: [
+        { stop_id: "quinn" },
+        {
+          stop_id: "k17",
+          geometry: [
+            [-77.078215, 38.897798],
+            [-77.071954, 38.895493],
+            [-77.0622, 38.8972],
+            [-77.0502, 38.9011],
+            [-77.039724, 38.902456],
+          ],
+        },
+      ],
     },
   ],
   places: [
@@ -131,6 +196,11 @@ export const transitiveData: TransitiveData = {
           from_stop_index: 1,
           to_stop_index: 2,
         },
+        {
+          type: "WALK",
+          from: { type: "STOP", stop_id: "union" },
+          to: { type: "PLACE", place_id: "to" },
+        },
       ],
     },
     {
@@ -153,6 +223,11 @@ export const transitiveData: TransitiveData = {
           pattern_id: "red-to-union",
           from_stop_index: 1,
           to_stop_index: 2,
+        },
+        {
+          type: "WALK",
+          from: { type: "STOP", stop_id: "union" },
+          to: { type: "PLACE", place_id: "to" },
         },
       ],
     },
@@ -182,103 +257,12 @@ export const transitiveData: TransitiveData = {
           from_stop_index: 0,
           to_stop_index: 2,
         },
+        {
+          type: "WALK",
+          from: { type: "STOP", stop_id: "union" },
+          to: { type: "PLACE", place_id: "to" },
+        },
       ],
     },
   ],
 };
-
-export const patternGeometry: Record<string, PatternGeometry> = {
-  "blue-to-union": {
-    geo: [
-      [-77.071954, 38.895493],
-      [-77.0626, 38.8961],
-      [-77.050026, 38.900705],
-      [-77.039482, 38.901366],
-      [-77.031958, 38.901335],
-      [-77.027777, 38.898327],
-    ],
-    schematic: [
-      [-77.072, 38.8975],
-      [-77.0682, 38.9005],
-      [-77.058, 38.9005],
-      [-77.048, 38.9005],
-      [-77.038, 38.9005],
-      [-77.028, 38.9005],
-    ],
-    anchors: [0, 5],
-  },
-  "orange-to-union": {
-    geo: [
-      [-77.071954, 38.895493],
-      [-77.0626, 38.8961],
-      [-77.050026, 38.900705],
-      [-77.039482, 38.901366],
-      [-77.031958, 38.901335],
-      [-77.027777, 38.898327],
-    ],
-    schematic: [
-      [-77.072, 38.8975],
-      [-77.0682, 38.9005],
-      [-77.058, 38.9005],
-      [-77.048, 38.9005],
-      [-77.038, 38.9005],
-      [-77.028, 38.9005],
-    ],
-    anchors: [0, 5],
-  },
-  "red-to-union": {
-    geo: [
-      [-77.039502, 38.903297],
-      [-77.0382, 38.9023],
-      [-77.034, 38.9013],
-      [-77.027777, 38.898327],
-      [-77.021527, 38.898354],
-      [-77.016312, 38.896121],
-      [-77.006402, 38.89777],
-    ],
-    schematic: [
-      [-77.042, 38.9045],
-      [-77.042, 38.9005],
-      [-77.03, 38.9005],
-      [-77.028, 38.9005],
-      [-77.02, 38.9005],
-      [-77.014, 38.9005],
-      [-77.008, 38.9005],
-    ],
-    anchors: [0, 3, 6],
-  },
-  "3y-to-k-street": {
-    geo: [
-      [-77.078215, 38.897798],
-      [-77.071954, 38.895493],
-      [-77.0622, 38.8972],
-      [-77.0502, 38.9011],
-      [-77.039724, 38.902456],
-    ],
-    schematic: [
-      [-77.076, 38.8975],
-      [-77.067, 38.9045],
-      [-77.0587, 38.9045],
-      [-77.0503, 38.9045],
-      [-77.042, 38.9045],
-    ],
-    anchors: [0, 4],
-  },
-};
-
-export const walkSegments: Array<{
-  walk_id: string;
-  from_stop_id: string;
-  to_stop_id: string;
-  geo: LngLat[];
-}> = [
-  {
-    walk_id: "walk-k17-farragut",
-    from_stop_id: "k17",
-    to_stop_id: "farragut",
-    geo: [
-      [-77.039724, 38.902456],
-      [-77.039502, 38.903297],
-    ],
-  },
-];

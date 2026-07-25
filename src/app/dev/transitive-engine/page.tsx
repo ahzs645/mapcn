@@ -30,10 +30,11 @@ export default function TransitiveEnginePage() {
 
   return (
     <div className="min-h-screen bg-background p-8 text-foreground">
-      <h1 className="text-xl font-bold">Transitive engine — apply2DOffsets scenarios</h1>
+      <h1 className="text-xl font-bold">Transitive engine — layout stages</h1>
       <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
-        Each scenario runs crafted data through the real bundling engine. Toggle
-        the feature to see the gap before → after.
+        Each scenario runs the real dataset through the real engine with one
+        layout stage switched on or off. Toggle it to see what that stage
+        contributes.
       </p>
 
       <div className="mt-4 flex flex-wrap gap-2">
@@ -96,14 +97,8 @@ export default function TransitiveEnginePage() {
           )}
 
           <div className="rounded-md bg-muted p-3 text-xs text-muted-foreground">
-            edges rendered: <b>{view.edgeCount}</b>
-            {scenario.id === "prune" && (
-              <>
-                {" "}
-                (unpruned: {view.origEdges}) — pruning fused the pass-through
-                chain into fewer edges.
-              </>
-            )}
+            graph: <b>{view.vertexCount}</b> vertices · <b>{view.edgeCount}</b>{" "}
+            edges
           </div>
         </div>
       </div>
