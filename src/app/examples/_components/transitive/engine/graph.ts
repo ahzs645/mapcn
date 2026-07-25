@@ -154,6 +154,25 @@ export class Pattern {
 export type SegmentType = "TRANSIT" | "WALK";
 
 let segmentSeq = 0;
+let rEdgeSeq = 0;
+let vertexSeq = 0;
+let edgeSeq = 0;
+
+/**
+ * Reset the id sequences. Ids are not just diagnostics: `bundleSorter` breaks
+ * ties on the joined pattern/path-segment id string, so a network built with
+ * the counters at 40 can order its lanes differently from the same network
+ * built with them at 0. Left global they leak across networks — which shows up
+ * as a React hydration mismatch, because the server has built more networks
+ * than the freshly-loaded client. `Network` resets them before it builds, and
+ * construction is synchronous, so every network numbers itself from zero.
+ */
+export function resetIdSequences(): void {
+  segmentSeq = 0;
+  rEdgeSeq = 0;
+  vertexSeq = 0;
+  edgeSeq = 0;
+}
 
 export class PathSegment {
   id = segmentSeq++;
@@ -213,8 +232,6 @@ export class PathSegment {
 }
 
 // ── rendered edges / segments ────────────────────────────────────────────────
-
-let rEdgeSeq = 0;
 
 export class RenderedEdge {
   id = rEdgeSeq++;
@@ -310,8 +327,6 @@ export class RenderedSegment {
 
 // ── vertices & edges ─────────────────────────────────────────────────────────
 
-let vertexSeq = 0;
-
 export class Vertex {
   id = vertexSeq++;
   point: NetPoint;
@@ -340,8 +355,6 @@ export class Vertex {
     if (i !== -1) this.edges.splice(i, 1);
   }
 }
-
-let edgeSeq = 0;
 
 export class Edge {
   id = edgeSeq++;

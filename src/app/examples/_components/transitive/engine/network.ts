@@ -20,6 +20,7 @@ import {
   PathSegment,
   RenderedEdge,
   RenderedSegment,
+  resetIdSequences,
   type RouteInfo,
   type SegmentType,
   type Vertex,
@@ -68,6 +69,7 @@ export class Network {
   constructor(data: TransitiveData, options: RegimeOptions) {
     this.data = data;
     this.options = options;
+    resetIdSequences();
     this.load();
     this.build();
   }

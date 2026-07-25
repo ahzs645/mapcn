@@ -5,6 +5,8 @@
  * zoom-independent size parameter (domain [0.25, 1, 4]).
  */
 
+import type { MarkerStyle } from "./engine/render";
+
 export function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value));
 }
@@ -71,6 +73,19 @@ export const PLACE_RADIUS = (scale: number) => pixels(scale, 9, 12, 17);
 export const STOP_FONT = (scale: number) => pixels(scale, 10, 12, 16);
 export const PLACE_FONT = (scale: number) => pixels(scale, 11, 13, 17);
 export const ROUTE_BADGE_FONT = (scale: number) => pixels(scale, 10, 12, 15);
+
+/**
+ * Station marker sizing.
+ *
+ * `floored` fits the marker to the lane bundle but never lets it shrink below
+ * the styler's circle, so an interchange only becomes a pill once its bundle is
+ * genuinely wider than a station marker — three or more lanes at these stroke
+ * widths. `fitted` is the 2014 demo's rule: bundle-only, no floor, which turns
+ * a two-lane interchange into a marker *smaller* than the plain stops around
+ * it. Floored everywhere is the better default; fitted is kept for comparing
+ * against that build.
+ */
+export const MARKER_STYLE: MarkerStyle = "floored";
 
 export const WALK_COLOR = "#86cdf9";
 export const NOT_FOCUSED_COLOR = "#cdd2d8";

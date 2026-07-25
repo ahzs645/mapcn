@@ -21,6 +21,7 @@ import {
 } from "./engine/render";
 import {
   MARKER_PADDING,
+  MARKER_STYLE,
   MERGED_RADIUS,
   PATTERN_RADIUS,
   PLACE_RADIUS,
@@ -97,24 +98,47 @@ export type Frame = {
 export type Band = { maxZoom: number; options: RegimeOptions };
 
 /**
- * The working band uses transitive's own PointClusterMap constant (100 world
- * metres) — anything larger starts merging genuinely distinct stations and
- * distorts the topology, not just the marker count. The two low-zoom bands
- * loosen it to declutter when the whole network is only a few hundred pixels
- * wide, which is the same trade transitive makes across its zoomFactor regimes.
+ * Walk transfers shorter than this collapse into one interchange marker. 150
+ * world metres is what conveyal's demo uses (it passes `gridCellSize / 2`).
+ * transitive @HEAD has this step commented out; set to 0 to match it.
+ */
+const COLLAPSE = 150;
+
+/**
+ * `mergeVertexThreshold` in the working band is transitive's own
+ * PointClusterMap constant (100 world metres) — anything larger starts merging
+ * genuinely distinct stations and distorts the topology, not just the marker
+ * count. The two low-zoom bands loosen it to declutter when the whole network
+ * is only a few hundred pixels wide, the same trade transitive makes across its
+ * zoomFactor regimes.
  */
 export const DEFAULT_BANDS: Band[] = [
   {
     maxZoom: 11.5,
-    options: { angleConstraint: 45, gridCellSize: 25, mergeVertexThreshold: 900 },
+    options: {
+      angleConstraint: 45,
+      gridCellSize: 25,
+      mergeVertexThreshold: 900,
+      collapseTransferThreshold: COLLAPSE,
+    },
   },
   {
     maxZoom: 12.5,
-    options: { angleConstraint: 45, gridCellSize: 25, mergeVertexThreshold: 400 },
+    options: {
+      angleConstraint: 45,
+      gridCellSize: 25,
+      mergeVertexThreshold: 400,
+      collapseTransferThreshold: COLLAPSE,
+    },
   },
   {
     maxZoom: Infinity,
-    options: { angleConstraint: 45, gridCellSize: 25, mergeVertexThreshold: 100 },
+    options: {
+      angleConstraint: 45,
+      gridCellSize: 25,
+      mergeVertexThreshold: 100,
+      collapseTransferThreshold: COLLAPSE,
+    },
   },
 ];
 
@@ -299,6 +323,14 @@ function resolveFrame(
     const coords = [...(endpoints.get(point)?.values() ?? [])];
     if (coords.length === 0) continue;
 
+    // widest stroke meeting this point, so a fitted marker always covers it
+    let lineWidthPx = 0;
+    for (const edge of vertex.edges) {
+      for (const rEdge of edge.renderedEdges) {
+        lineWidthPx = Math.max(lineWidthPx, strokeWidthPx(scale, rEdge.mode, rEdge.type));
+      }
+    }
+
     const marker = constructMergedMarker(
       coords,
       point,
@@ -306,6 +338,8 @@ function resolveFrame(
       MARKER_PADDING,
       mergedRadius,
       mpp,
+      MARKER_STYLE,
+      lineWidthPx,
     );
     if (!marker) continue;
 

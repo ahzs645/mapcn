@@ -15,10 +15,12 @@
 
 import { useMemo, useState } from "react";
 
+import { conveyalProfileData } from "./conveyal-profile";
 import { transitiveData } from "./data";
 import { distance, type Vec } from "./engine/geom";
 import { Network, type RegimeOptions } from "./engine/network";
 import { constructMergedMarker, renderSchematic } from "./engine/render";
+import type { TransitiveData } from "./types";
 
 /** The default canvas: the live MapLibre network, not a static demo. */
 export const LIVE_SCENARIO_ID = "live";
@@ -34,6 +36,8 @@ export type Scenario = {
   off: RegimeOptions;
   /** when true the scenario is driven by the threshold slider instead */
   slider?: boolean;
+  /** dataset to run; defaults to the bundled example */
+  data?: TransitiveData;
 };
 
 const BASE: RegimeOptions = {
@@ -73,6 +77,17 @@ export const SCENARIOS: Scenario[] = [
     on: BASE,
     off: BASE,
     slider: true,
+  },
+  {
+    id: "conveyal",
+    name: "Conveyal profile dataset",
+    gaps: ["G1", "G5"],
+    blurb:
+      "The 106-stop DC dataset that ships with transitive.js, rendered by the same engine — long runs with pass-through stops, and a three-lane trunk into Metro Center. Because that bundle is wider than a station marker, the interchange stretches into a pill; toggle collapseTransfers to fold the K St NW walk transfer into Farragut North the way conveyal's demo does.",
+    toggleLabel: "collapseTransfers (fold short walk transfers)",
+    data: conveyalProfileData,
+    on: { angleConstraint: 45, gridCellSize: 300, mergeVertexThreshold: 100, collapseTransferThreshold: 150 },
+    off: { angleConstraint: 45, gridCellSize: 300, mergeVertexThreshold: 100 },
   },
 ];
 
@@ -122,7 +137,7 @@ export function computeScenarioView(
       ? scenario.on
       : scenario.off;
 
-  const network = new Network(transitiveData, options);
+  const network = new Network(scenario.data ?? transitiveData, options);
   if (scenario.id === "bundle" && !feature) {
     for (const rEdge of network.renderedEdges) rEdge.clearOffsets();
   }
@@ -181,7 +196,24 @@ export function computeScenarioView(
         endpoints.push(atStart ? coords[0] : coords[coords.length - 1]);
       }
     }
-    const marker = constructMergedMarker(endpoints, point, 2, 3, 9, metresPerPx);
+    const widest = Math.max(
+      ...vertex.edges.flatMap((edge) =>
+        edge.renderedEdges.map((r) =>
+          r.type === "WALK" ? 4 : r.patterns[0]?.route.route_type === 3 ? 7 : 10,
+        ),
+      ),
+      0,
+    );
+    const marker = constructMergedMarker(
+      endpoints,
+      point,
+      2,
+      3,
+      9,
+      metresPerPx,
+      "floored",
+      widest,
+    );
     if (!marker) continue;
     const c = project(marker.center);
     const w = marker.width / metresPerPx;

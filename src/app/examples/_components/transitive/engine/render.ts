@@ -227,6 +227,22 @@ export function intersectAdjacent(
 
 // ── markers ──────────────────────────────────────────────────────────────────
 
+/**
+ * How a merged station marker is sized.
+ *
+ * - `fitted`   the 2014 behaviour behind conveyal's demo: the marker is the
+ *              bounding box of the lane endpoints plus padding, so an
+ *              interchange stretches into a pill across its bundle. Points that
+ *              only board or alight (no transfer) keep the styler's circle so
+ *              journey termini stay prominent.
+ * - `floored`  never smaller than the styler's fixed radius. Closest to
+ *              transitive @HEAD, whose default style supplies both
+ *              `marker-type: circle` and a fixed `r` and so never fits the
+ *              bundle at all — but a wide bundle still grows out of the circle
+ *              rather than poking through it.
+ */
+export type MarkerStyle = "fitted" | "floored";
+
 export type MergedMarker = {
   /** centre, mercator metres */
   center: Vec;
@@ -251,6 +267,9 @@ export function constructMergedMarker(
   markerPaddingPx: number,
   fixedRadiusPx: number,
   metresPerPx: number,
+  style: MarkerStyle = "floored",
+  /** widest stroke terminating here — the marker must at least cover it */
+  lineWidthPx = 0,
 ): MergedMarker | null {
   if (endpoints.length === 0) return null;
 
@@ -262,26 +281,43 @@ export function constructMergedMarker(
   const maxY = Math.max(...ys);
   const center = { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
 
-  // The marker never shrinks below the styler's fixed radius (transitive's
-  // default `stops_merged.r`), so an ordinary station is a plain circle; it only
-  // stretches into a pill when the lanes terminating here are wider than that.
-  //
-  // This is a deliberate hybrid, and the one place the renderer does not match
-  // transitive @HEAD. Upstream's default style resolves `marker-type` to
-  // 'circle' AND supplies a fixed `r`, which short-circuits `constructMergedMarker`
-  // to that radius always — so a six-lane interchange gets the same 24px circle
-  // as a single-lane halt and the lanes poke out of it. The 2014 build sized
-  // markers purely from the endpoint bbox, which spans the bundle but makes a
-  // lone stop tiny. Taking the max of the two gives the bbox behaviour where it
-  // matters and the fixed radius everywhere else. For strict @HEAD parity,
-  // return the fixed circle unconditionally.
-  const minSize = fixedRadiusPx * 2 * metresPerPx;
-  const r = (patternRadiusPx + markerPaddingPx) * metresPerPx;
-  const width = Math.max(maxX - minX + 2 * r, minSize);
-  const height = Math.max(maxY - minY + 2 * r, minSize);
+  const fixedSize = fixedRadiusPx * 2 * metresPerPx;
 
-  if (width === minSize && height === minSize) {
-    return { center, width, height, radius: minSize / 2, type: "circle" };
+  if (style === "fitted") {
+    // A pure terminus reads better as the styler's circle; everything else is
+    // fitted to its bundle. The radius is at least half the fattest stroke so
+    // the marker can never be thinner than the line running through it.
+    const isTerminusOnly =
+      (point.containsBoardPoint() || point.containsAlightPoint()) &&
+      !point.containsTransferPoint();
+    if (isTerminusOnly) {
+      return {
+        center,
+        width: fixedSize,
+        height: fixedSize,
+        radius: fixedSize / 2,
+        type: "circle",
+      };
+    }
+    const r =
+      (Math.max(patternRadiusPx, lineWidthPx / 2) + markerPaddingPx) * metresPerPx;
+    const width = maxX - minX + 2 * r;
+    const height = maxY - minY + 2 * r;
+    return {
+      center,
+      width,
+      height,
+      radius: Math.min(width, height) / 2,
+      type: width === height ? "circle" : "roundedrect",
+    };
+  }
+
+  const r = (patternRadiusPx + markerPaddingPx) * metresPerPx;
+  const width = Math.max(maxX - minX + 2 * r, fixedSize);
+  const height = Math.max(maxY - minY + 2 * r, fixedSize);
+
+  if (width === fixedSize && height === fixedSize) {
+    return { center, width, height, radius: fixedSize / 2, type: "circle" };
   }
   return {
     center,
