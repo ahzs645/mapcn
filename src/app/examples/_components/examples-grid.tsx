@@ -104,6 +104,7 @@ import { WindMapBlockCard } from "./wind-map-block-card";
 import { WebglWindCard } from "./webgl-wind-card";
 import { ActransitCard } from "./actransit-card";
 import { TimelineCard } from "./timeline-card";
+import { PortolanCard } from "./portolan-card";
 import { TransitiveCard } from "./transitive-card";
 
 const componentMap: Record<string, ComponentType> = {
@@ -186,6 +187,7 @@ const componentMap: Record<string, ComponentType> = {
   "webgl-wind": WebglWindCard,
   "actransit": ActransitCard,
   "transitive": TransitiveCard,
+  "portolan": PortolanCard,
   "timeline": TimelineCard,
 };
 

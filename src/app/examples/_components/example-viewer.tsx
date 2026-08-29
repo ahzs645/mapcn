@@ -112,6 +112,7 @@ import {
   type TimelineWindowAnchor,
   type TimelineWindowSize,
 } from "./timeline-card";
+import { PortolanCard } from "./portolan-card";
 import { TransitiveCard } from "./transitive-card";
 import {
   LIVE_SCENARIO_ID,
@@ -225,6 +226,7 @@ const componentMap: Record<string, ComponentType> = {
   "webgl-wind": WebglWindCard,
   "actransit": ActransitCard,
   "transitive": TransitiveCard,
+  "portolan": PortolanCard,
   "timeline": TimelineCard,
   // ── Defense ──────────────────────────────────────────────────────
   "defense-air-defense": DefenseAirDefenseCard,

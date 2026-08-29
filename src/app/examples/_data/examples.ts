@@ -40,6 +40,7 @@ export const examples: ExampleMeta[] = [
   { slug: "nyc-snow", title: "NYC Snow Plowing", description: "3D visualization of snow accumulation on NYC streets with borough selection.", category: "Featured" },
   { slug: "actransit", title: "AC Transit", description: "Simulated real-time bus tracking with route visualization.", category: "Featured" },
   { slug: "transitive", title: "Transitive Journey", description: "Fake Transitive-style transit data rendered as routes, stops, transfers, and walk connectors.", category: "Featured" },
+  { slug: "portolan", title: "Portolan Network", description: "GTFS shapes bundled into shared corridors and drawn as evenly-spaced parallel bands, portolan-style.", category: "Featured" },
   { slug: "wind", title: "Wind Animation", description: "Global wind speed and direction visualization with color-coded particles.", category: "Featured" },
   { slug: "wind-map", title: "Wind Map Block", description: "The installable wind-map block with animated 10 m surface wind particles and compact map overlays.", category: "Featured" },
   { slug: "webgl-wind", title: "WebGL Wind", description: "GPU particle wind simulation ported from the WebGL wind demo with encoded GFS vector fields.", category: "Featured" },
