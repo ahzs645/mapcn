@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "registry:build": "npx shadcn build -o ./public/r && npx tsx scripts/fix-registry-imports.ts"
+    "registry:build": "npx shadcn build -o ./public/r && npx tsx scripts/fix-registry-imports.ts",
+    "portolan:upstream": "npx tsx scripts/portolan-upstream.ts"
   },
   "dependencies": {
     "@deck.gl/aggregation-layers": "^9.2.11",
