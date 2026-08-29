@@ -100,14 +100,13 @@ function shapeData(
 }
 
 /**
- * Draws one faired frame.
+ * Draws one frame.
  *
- * Every zoom-dependent quantity — the slot offsets, the node fronts, the
- * junction fillets — is already resolved into the coordinates by the FAIR
- * stage, so the whole network is one data-driven line layer. Upstream portolan
- * keeps the offsets in `line-offset` and eases them along `line-progress`,
- * which needs its MapLibre fork; here the frame is rebuilt when the zoom
- * changes instead.
+ * A frame is portolan's segment contract with its offsets already resolved into
+ * coordinates (`../contract.ts`), so the whole network is one data-driven line
+ * layer and this component neither knows nor cares which producer made it —
+ * the browser engine in `engine/`, or a real portolan build read through
+ * `../plnb.ts`.
  */
 export function PortolanNetworkLayer({
   frame,

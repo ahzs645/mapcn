@@ -94,18 +94,65 @@ what is published. Then:
    drawn turn, which is enough to see a regression.
 4. Update the pin at the top of this file and in `scripts/portolan-upstream.ts`.
 
-## The stronger link we are not using yet
+## The seam: portolan's own contract
 
-Upstream publishes `@alexwohlbruck/portolan` on npm. Its `/plnb` subpath is
-Node-free by construction and decodes a build into exactly the fields this
-renderer needs — `offsetPx`, `offFromPx`, `offToPx`, `slot`, `nslots`,
-`bandMin`, `bandMax`, `kind` — gated on a layout version (`SUPPORTED_PLNB`)
-that is deliberately separate from the semver.
+The directory is split along upstream's `transit_line_segments` contract
+(`contract.ts`), and that is the part which is *not* a port — it is the
+interface, and both sides of it are upstream's.
 
-So the renderer here could take *portolan's own output* as an input format,
-with this TypeScript engine as one of two producers. That would make upstream
-algorithm improvements arrive without touching any code in this directory —
-the engine binary needs Node, so it would be a build step or a desktop host
-rather than something the browser runs, but the drawing half would stop being
-a port at all. `network-layer.tsx` and the per-zoom baking in `fair.ts` are
-the parts that would be reused; nothing else would need to exist.
+```
+engine/  ──┐
+           ├──►  NetworkSegment[]  ──►  bake  ──►  network-layer.tsx
+plnb.ts  ──┘     (portolan's contract)
+```
+
+A segment is **a centreline plus a lateral offset in pixels**; the geometry
+carries no offset, so one build serves every screen scale. `bake` is the only
+thing that resolves those offsets, and it is exactly the job upstream gives its
+MapLibre fork (`line-offset` varying along `line-progress`). Everything
+downstream of the contract works on either producer.
+
+- `engine/` is the browser producer — the ported pipeline. It needs no binary
+  and no build step, and it is what the bundled example uses.
+- `plnb.ts` reads a **real portolan build**: `fromPortolanGeoJSON` for the
+  GeoJSON emit, `fromPlnbFeatures` for the binary one via
+  `@alexwohlbruck/portolan/plnb`. Neither adapter imports that package — the
+  shapes are structural — so mapcn stays dependency-free, and the engine binary
+  (which needs Node) stays a build step or a desktop host rather than something
+  the browser runs.
+
+```ts
+import { decodePlnb } from "@alexwohlbruck/portolan/plnb";
+import { fromPlnbFeatures } from "./plnb";
+import { frameFromSegments } from "./engine/network";
+
+const segments = fromPlnbFeatures(decodePlnb(bytes).features());
+const frame = frameFromSegments(segments, map.getZoom());
+```
+
+Gate on the decoder's `SUPPORTED_PLNB`, not on the package version: upstream
+keeps the layout number separate from the semver so a consumer can ask whether
+it can still read the bytes. `npm run portolan:upstream` reports when the
+published version moves so the layout number can be re-checked.
+
+**What this buys.** An upstream change to bundling, ordering or fairing reaches
+a real build without touching anything in this directory — read it through
+`plnb.ts` and it renders. What still has to be carried by hand is the same
+change inside `engine/`, for callers who cannot run the binary.
+
+**What it does not cover.** Stations are not in the segment contract — upstream
+emits them separately (`internal/pipeline/stations.go`) — so an imported build
+draws ribbons and no station ticks until that contract is read too.
+
+### Checking an adapter change
+
+`toPortolanGeoJSON` writes our segments in upstream's GeoJSON form, so the round
+trip is a free regression test, and it is upstream's own trick — a build's
+output is a valid input:
+
+```
+buildSegments → toPortolanGeoJSON → fromPortolanGeoJSON → frameFromSegments
+```
+
+should reproduce `buildFrame`'s geometry exactly. It does today, to 0.0 m at
+z11.5, z13 and z15.

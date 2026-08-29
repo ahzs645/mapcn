@@ -8,15 +8,16 @@
  * offset all the way to the node — a steady stub, never a collapse onto the
  * centreline.
  *
- * Where this deviates from upstream, and why: portolan emits one copy per zoom
- * band and leans on a MapLibre **fork** whose `line-offset` varies along
- * `line-progress`, so a transition can ease from one offset to the next inside
- * the renderer. Stock MapLibre GL — what mapcn ships — has only a constant
- * `line-offset` per feature, so the offsets are baked into the geometry here and
- * the frame is rebuilt when the zoom changes. That costs a rebuild per zoom
- * step, and buys continuous scaling instead of four discrete bands: the node
- * front, the slot pitch and the fillet radius are all denominated in pixels, so
- * junction furniture is exactly the same size on screen at every zoom.
+ * What this stage emits is portolan's own contract (see `../contract.ts`):
+ * every segment is a centreline **without** its offset, plus that offset in
+ * pixels. Resolving it into coordinates is the renderer's job, and the one
+ * place upstream needs its MapLibre fork.
+ *
+ * Where this deviates from upstream: portolan emits one copy of the network per
+ * zoom band, four bands wide. Because the renderer here bakes rather than eases
+ * in a shader it has to rebuild on a zoom change anyway, so the node front, the
+ * slot pitch and the fillet radius are denominated in pixels and scaled
+ * continuously — the same schedule as `fairBands`, without the steps.
  */
 
 import {
@@ -26,7 +27,6 @@ import {
   dist,
   len,
   mul,
-  offsetPolyline,
   polylineLength,
   sliceByLength,
   sub,
@@ -61,17 +61,21 @@ export const DEFAULT_FAIR: FairParams = {
   maxCutFraction: 0.38,
 };
 
-export type SegmentKind = "body" | "transition" | "stub";
-
+/**
+ * A contract segment before it leaves the metric frame: `pts` is the centreline
+ * in frame metres, and the offsets are in pixels, exactly as emitted.
+ */
 export type RibbonSegment = {
   id: string;
-  kind: SegmentKind;
+  kind: "steady" | "transition";
   key: string;
   edge: number | null;
   node: number | null;
   slot: number;
   slotCount: number;
   offsetPx: number;
+  offFromPx: number;
+  offToPx: number;
   pts: Pt[];
 };
 
@@ -106,6 +110,7 @@ type Body = {
   key: string;
   slot: number;
   slotCount: number;
+  /** storage-frame offset in px */
   offsetPx: number;
   pts: Pt[];
   /** endpoints with their storage-frame tangents, for the transitions */
@@ -113,9 +118,9 @@ type Body = {
   end: BodyEnd;
 };
 
-/** Signed storage-frame offset of a slot, in metres. */
-export function slotOffset(slot: number, count: number, gapM: number): number {
-  return (slot - (count - 1) / 2) * gapM;
+/** Signed storage-frame offset of a slot, in whatever unit `gap` is given in. */
+export function slotOffset(slot: number, count: number, gap: number): number {
+  return (slot - (count - 1) / 2) * gap;
 }
 
 /**
@@ -135,6 +140,8 @@ function cutLength(outward: Pt[], nominal: number, params: FairParams, mpp: numb
 
 export type FairResult = {
   segments: RibbonSegment[];
+  /** slot pitch at this zoom, in px and in metres — stations span the bundle */
+  gapPx: number;
   gapM: number;
   widthPx: number;
 };
@@ -147,7 +154,8 @@ export function fair(
   params: FairParams = DEFAULT_FAIR,
 ): FairResult {
   const scale = zoomScale(zoom);
-  const gapM = params.gapPx * scale * metresPerPixel;
+  const gapPx = params.gapPx * scale;
+  const gapM = gapPx * metresPerPixel;
   const nominalCut = params.cutPx * scale * metresPerPixel;
   const fillet = Math.max(gapM, nominalCut * 0.5);
 
@@ -186,31 +194,32 @@ export function fair(
 
       const core = sliceByLength(forward, cutFrom, total - cutTo);
       if (core.length < 2) return;
-      const offsetM = slotOffset(slot, order.length, gapM);
-      const pts = offsetPolyline(core, offsetM);
+      const offsetPx = slotOffset(slot, order.length, gapPx);
       const body: Body = {
         key,
         slot,
         slotCount: order.length,
-        offsetPx: offsetM / metresPerPixel,
-        pts,
-        start: { at: pts[0], dir: tangentAtLength(pts, 0) },
+        offsetPx,
+        pts: core,
+        start: { at: core[0], dir: tangentAtLength(core, 0) },
         end: {
-          at: pts[pts.length - 1],
-          dir: tangentAtLength(pts, polylineLength(pts)),
+          at: core[core.length - 1],
+          dir: tangentAtLength(core, polylineLength(core)),
         },
       };
       bodies.set(`${edge.id}|${key}`, body);
       segments.push({
         id: `b-${edge.id}-${key}`,
-        kind: cutFrom === 0 && cutTo === 0 ? "stub" : "body",
+        kind: "steady",
         key,
         edge: edge.id,
         node: null,
         slot,
         slotCount: order.length,
-        offsetPx: body.offsetPx,
-        pts,
+        offsetPx,
+        offFromPx: offsetPx,
+        offToPx: offsetPx,
+        pts: core,
       });
     });
   }
@@ -228,17 +237,23 @@ export function fair(
     if (!from || !to || !inEdge || !outEdge) continue;
     drawn.add(id);
 
-    const leave =
-      inEdge.to === c.node
-        ? { at: from.end.at, dir: from.end.dir }
-        : { at: from.start.at, dir: mul(from.start.dir, -1) };
-    const enter =
-      outEdge.from === c.node
-        ? { at: to.start.at, dir: to.start.dir }
-        : { at: to.end.at, dir: mul(to.end.dir, -1) };
+    // A transition runs in TRAVEL order, and an offset is measured to the right
+    // of the geometry it belongs to. Where travel runs against an edge's stored
+    // orientation the sides swap, so the offset carried into the transition
+    // flips sign — which is what puts its seam exactly on the body's endpoint.
+    const leaveForward = inEdge.to === c.node;
+    const enterForward = outEdge.from === c.node;
+    const leave = leaveForward
+      ? { at: from.end.at, dir: from.end.dir }
+      : { at: from.start.at, dir: mul(from.start.dir, -1) };
+    const enter = enterForward
+      ? { at: to.start.at, dir: to.start.dir }
+      : { at: to.end.at, dir: mul(to.end.dir, -1) };
 
     const pts = transition(leave, enter, fillet);
     if (pts.length < 2) continue;
+    const offFromPx = (leaveForward ? 1 : -1) * from.offsetPx;
+    const offToPx = (enterForward ? 1 : -1) * to.offsetPx;
     segments.push({
       id: `t-${c.node}-${c.key}-${c.inEdge}-${c.outEdge}`,
       kind: "transition",
@@ -247,12 +262,14 @@ export function fair(
       node: c.node,
       slot: from.slot,
       slotCount: from.slotCount,
-      offsetPx: from.offsetPx,
+      offsetPx: offFromPx,
+      offFromPx,
+      offToPx,
       pts,
     });
   }
 
-  return { segments, gapM, widthPx: params.widthPx * scale };
+  return { segments, gapPx, gapM, widthPx: params.widthPx * scale };
 }
 
 /**
@@ -281,8 +298,8 @@ function transition(leave: BodyEnd, enter: BodyEnd, fillet: number): Pt[] {
   return cubicBezier(leave.at, p1, p2, enter.at, steps);
 }
 
-/** Diagnostic: the sharpest turn anywhere in the emitted geometry, in degrees. */
-export function maxTurnDegrees(segments: RibbonSegment[]): number {
+/** Diagnostic: the sharpest turn anywhere in a set of polylines, in degrees. */
+export function maxTurnDegrees(segments: Array<{ pts: Pt[] }>): number {
   let worst = 0;
   for (const segment of segments) {
     for (let i = 1; i + 1 < segment.pts.length; i++) {

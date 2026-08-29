@@ -19,6 +19,13 @@ import {
   type Pt,
 } from "./geo";
 import { DEFAULT_FAIR, fair, slotOffset, zoomScale, type FairParams } from "./fair";
+import {
+  bake,
+  frameForSegments,
+  selectBand,
+  type NetworkSegment,
+  type SegmentKind,
+} from "../contract";
 import { attribute, respine, type MatchedPath } from "./match";
 import { orderNetwork, type Ordering } from "./order";
 import { DEFAULT_REFINE, refineGraph, type RefineParams } from "./refine";
@@ -37,6 +44,9 @@ import {
   type PortolanFeed,
   type PortolanRoute,
 } from "../types";
+
+/** What a segment with no usable colour is drawn in. */
+const FALLBACK_COLOR = "#6B7280";
 
 export type NetworkOptions = {
   support?: Partial<SupportParams>;
@@ -112,7 +122,7 @@ export function buildNetwork(
       routeId: route.route_id,
       pts: pattern.shape.map((ll) => frame.toXY(ll)),
     });
-    colors.set(key, normalizeColor(route.route_color) || "#6b7280");
+    colors.set(key, normalizeColor(route.route_color) || FALLBACK_COLOR);
     const list = routes.get(key);
     if (!list) routes.set(key, [route]);
     else if (!list.some((r) => r.route_id === route.route_id)) list.push(route);
@@ -214,13 +224,54 @@ function bindStations(
 
 // ── per-zoom emit ────────────────────────────────────────────────────────────
 
+/**
+ * The contract, for a zoom. Geometry carries no offset — see `../contract.ts`.
+ *
+ * These segments are what a portolan build emits too, so anything downstream of
+ * here works on either.
+ */
+export function buildSegments(network: PortolanNetwork, zoom: number): NetworkSegment[] {
+  const mpp = network.frame.metresPerPixel(zoom);
+  const { segments } = fair(
+    network.graph,
+    network.ordering,
+    mpp,
+    zoom,
+    network.params.fair,
+  );
+  const toLL = (p: Pt): LngLat => network.frame.toLL(p) as LngLat;
+
+  return segments.map((segment) => {
+    const routes = network.routes.get(segment.key) ?? [];
+    return {
+      kind: segment.kind,
+      // sub-pixel tolerance: these vertices are already at map scale
+      coords: simplify(segment.pts, mpp * 0.4).map(toLL),
+      color: network.colors.get(segment.key) ?? FALLBACK_COLOR,
+      offsetPx: segment.offsetPx,
+      offFromPx: segment.offFromPx,
+      offToPx: segment.offToPx,
+      slot: segment.slot,
+      nslots: segment.slotCount,
+      // rebuilt on every zoom change rather than banded, so: valid where drawn
+      bandMin: -Infinity,
+      bandMax: Infinity,
+      routeType: routes[0]?.route_type ?? 0,
+      label: routes.map((r) => r.route_short_name).join("/"),
+      mode: "",
+      routes: routes.map((r) => r.route_id),
+    };
+  });
+}
+
 export type FrameLine = {
   id: string;
-  kind: "body" | "transition" | "stub";
+  kind: SegmentKind;
+  /** slot identity — the display colour, which is also portolan's trunk key */
   key: string;
   color: string;
   label: string;
-  routeIds: string[];
+  routes: string[];
   slot: number;
   slotCount: number;
   coords: LngLat[];
@@ -255,44 +306,98 @@ export type PortolanFrame = {
   labels: FrameLabel[];
 };
 
+/**
+ * Draw a set of contract segments: pick the band, resolve the offsets.
+ *
+ * This is the entry point for a build that did not come from `engine/` — decode
+ * a PLNB build or read portolan's segment GeoJSON (`../plnb.ts`), hand the
+ * segments here, and the result renders through the same layers.
+ */
+export function frameFromSegments(
+  segments: NetworkSegment[],
+  zoom: number,
+  options: { frame?: Frame; widthPx?: number } = {},
+): PortolanFrame {
+  const frame = options.frame ?? frameForSegments(segments);
+  const mpp = frame.metresPerPixel(zoom);
+  const banded = selectBand(segments, zoom);
+
+  const lines: FrameLine[] = banded.map((segment, i) => ({
+    id: `s-${i}`,
+    kind: segment.kind,
+    key: normalizeColor(segment.color) || segment.color,
+    color: normalizeColor(segment.color) || FALLBACK_COLOR,
+    label: segment.label,
+    routes: segment.routes,
+    slot: segment.slot,
+    slotCount: segment.nslots,
+    coords: bake(segment, mpp, frame),
+  }));
+
+  // the widest bundle sets a sensible stroke when the caller does not say
+  const pitch = banded.reduce(
+    (widest, s) => Math.max(widest, Math.abs(s.offsetPx), Math.abs(s.offToPx)),
+    0,
+  );
+  return {
+    zoom,
+    metresPerPx: mpp,
+    widthPx: options.widthPx ?? DEFAULT_FAIR.widthPx * zoomScale(zoom),
+    gapPx: banded.length > 1 && pitch > 0 ? pitch : DEFAULT_FAIR.gapPx,
+    lines,
+    stations: [],
+    labels: [],
+  };
+}
+
+/** The bundled engine's own frame: build the contract, then draw it. */
 export function buildFrame(network: PortolanNetwork, zoom: number): PortolanFrame {
   const mpp = network.frame.metresPerPixel(zoom);
-  const { segments, gapM, widthPx } = fair(
+  const { gapM, gapPx, widthPx } = fair(
     network.graph,
     network.ordering,
     mpp,
     zoom,
     network.params.fair,
   );
-  const toLL = (p: Pt): LngLat => network.frame.toLL(p) as LngLat;
-
-  const lines: FrameLine[] = segments.map((segment) => {
-    const routes = network.routes.get(segment.key) ?? [];
-    return {
-      id: segment.id,
-      kind: segment.kind,
-      key: segment.key,
-      color: network.colors.get(segment.key) ?? "#6b7280",
-      label: routes.map((r) => r.route_short_name).join("/"),
-      routeIds: routes.map((r) => r.route_id),
-      slot: segment.slot,
-      slotCount: segment.slotCount,
-      // sub-pixel tolerance: the emitted vertices are already at map scale
-      coords: simplify(segment.pts, mpp * 0.4).map(toLL),
-    };
+  const frame = frameFromSegments(buildSegments(network, zoom), zoom, {
+    frame: network.frame,
+    widthPx,
   });
+  frame.gapPx = gapPx;
+  return { ...frame, ...stationGeometry(network, zoom, gapM, widthPx, mpp) };
+}
 
+/**
+ * Station ticks and labels.
+ *
+ * Not part of portolan's segment contract — upstream emits stations separately
+ * (`internal/pipeline/stations.go`) — so this rides alongside it and an
+ * imported build simply has none until that contract is read too.
+ */
+function stationGeometry(
+  network: PortolanNetwork,
+  zoom: number,
+  gapM: number,
+  widthPx: number,
+  mpp: number,
+): { stations: FrameStation[]; labels: FrameLabel[] } {
+  const toLL = (p: Pt): LngLat => network.frame.toLL(p) as LngLat;
+  const colorOf = (key: string) => network.colors.get(key) ?? FALLBACK_COLOR;
   const minSpan = widthPx * 0.5 * mpp;
+
   const stations: FrameStation[] = [];
   const labels: FrameLabel[] = [];
+
   for (const station of network.stations) {
     labels.push({
       id: station.stopId,
       name: station.name,
       interchange: station.interchange,
-      keys: station.keys,
+      keys: station.keys.map(colorOf),
       at: toLL(station.at),
     });
+
     for (const tick of station.ticks) {
       const edge = network.graph.edges.get(tick.edge);
       if (!edge) continue;
@@ -313,7 +418,7 @@ export function buildFrame(network: PortolanNetwork, zoom: number): PortolanFram
         id: `${station.stopId}-${edge.id}`,
         name: station.name,
         interchange: station.interchange || tick.keys.length > 1,
-        keys: tick.keys,
+        keys: tick.keys.map(colorOf),
         span: [
           toLL({ x: at.x + across.x * lo, y: at.y + across.y * lo }),
           toLL({ x: at.x + across.x * hi, y: at.y + across.y * hi }),
@@ -321,24 +426,8 @@ export function buildFrame(network: PortolanNetwork, zoom: number): PortolanFram
       });
     }
   }
-
-  return {
-    zoom,
-    metresPerPx: mpp,
-    widthPx,
-    gapPx: network.params.fair.gapPx * zoomScale(zoom),
-    lines,
-    stations,
-    labels,
-  };
-}
-
-/** The input shapes, for the "what the pipeline was given" underlay. */
-export function inputShapes(network: PortolanNetwork): Array<{ id: string; coords: LngLat[] }> {
-  return network.paths.map((path) => ({
-    id: path.id,
-    coords: path.pts.map((p) => network.frame.toLL(p) as LngLat),
-  }));
+  void zoom;
+  return { stations, labels };
 }
 
 /** Diagnostic used by the dev page: drawn metres per trunk. */
@@ -349,4 +438,12 @@ export function trunkLengths(network: PortolanNetwork): Map<string, number> {
     for (const key of edge.keys) out.set(key, (out.get(key) ?? 0) + length);
   }
   return out;
+}
+
+/** The input shapes, for the "what the pipeline was given" underlay. */
+export function inputShapes(network: PortolanNetwork): Array<{ id: string; coords: LngLat[] }> {
+  return network.paths.map((path) => ({
+    id: path.id,
+    coords: path.pts.map((p) => network.frame.toLL(p) as LngLat),
+  }));
 }

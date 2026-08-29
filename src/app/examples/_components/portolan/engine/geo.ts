@@ -446,11 +446,24 @@ export class SegmentGrid<T> {
  * Interior vertices use the angle bisector scaled by `1/cos(θ/2)` so the offset
  * stays truly parallel through a bend; the scale is miter-limited, because a
  * hairpin would otherwise throw the vertex to infinity.
+ *
+ * `distance` may vary along the line: pass a function of arc-length fraction to
+ * offset a ribbon that is moving between two slots.
  */
-export function offsetPolyline(pts: Pt[], distance: number, miterLimit = 3): Pt[] {
+export function offsetPolyline(
+  pts: Pt[],
+  distance: number | ((t: number) => number),
+  miterLimit = 3,
+): Pt[] {
   if (pts.length < 2) return pts.slice();
-  if (Math.abs(distance) < 1e-9) return pts.slice();
+  if (typeof distance === "number" && Math.abs(distance) < 1e-9) return pts.slice();
   const right = (d: Pt): Pt => ({ x: d.y, y: -d.x });
+  const cum = typeof distance === "function" ? cumulative(pts) : null;
+  const total = cum ? cum[cum.length - 1] : 0;
+  const at = (i: number): number =>
+    typeof distance === "number"
+      ? distance
+      : distance(total === 0 ? 0 : cum![i] / total);
   const out: Pt[] = [];
 
   for (let i = 0; i < pts.length; i++) {
@@ -458,19 +471,20 @@ export function offsetPolyline(pts: Pt[], distance: number, miterLimit = 3): Pt[
     const after = i < pts.length - 1 ? unit(sub(pts[i + 1], pts[i])) : null;
     if (!before && !after) return pts.slice();
 
+    const d = at(i);
     if (!before || !after) {
-      const d = (before ?? after)!;
-      out.push(add(pts[i], mul(right(d), distance)));
+      const along = (before ?? after)!;
+      out.push(add(pts[i], mul(right(along), d)));
       continue;
     }
     const bisector = unit(add(right(before), right(after)));
     if (len(bisector) < 1e-9) {
-      out.push(add(pts[i], mul(right(before), distance)));
+      out.push(add(pts[i], mul(right(before), d)));
       continue;
     }
     const cosHalf = clamp(dot(bisector, right(before)), -1, 1);
     const scale = Math.abs(cosHalf) < 1e-6 ? miterLimit : Math.min(miterLimit, 1 / cosHalf);
-    out.push(add(pts[i], mul(bisector, distance * scale)));
+    out.push(add(pts[i], mul(bisector, d * scale)));
   }
   return out;
 }

@@ -255,19 +255,7 @@ function renderStage(network: PortolanNetwork, stage: StageId, zoom: number): St
     paths,
     nodes,
     deviation: centerlineDeviation(network.graph, network.paths),
-    maxTurn: maxTurnDegrees(
-      [...network.graph.edges.values()].map((edge) => ({
-        id: `${edge.id}`,
-        kind: "body" as const,
-        key: "",
-        edge: edge.id,
-        node: null,
-        slot: 0,
-        slotCount: 1,
-        offsetPx: 0,
-        pts: edge.pts,
-      })),
-    ),
+    maxTurn: maxTurnDegrees([...network.graph.edges.values()]),
   };
 }
 

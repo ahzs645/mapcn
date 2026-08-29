@@ -12,7 +12,7 @@ import {
   type PortolanNetwork,
 } from "./portolan/engine/network";
 import { PortolanNetworkLayer } from "./portolan/network-layer";
-import { trunkKey, type LngLat } from "./portolan/types";
+import { normalizeColor, type LngLat } from "./portolan/types";
 
 const INITIAL_VIEWPORT = {
   center: [-77.01, 38.892] as LngLat,
@@ -49,10 +49,12 @@ export function PortolanCard() {
     [selected],
   );
 
+  // slots are keyed by display colour, which is what portolan trunks by and
+  // what a segment carries — so focus works the same on an imported build
   const lines = useMemo(
     () =>
       dcMetroFeed.routes.map((route) => ({
-        key: trunkKey(route),
+        key: normalizeColor(route.route_color),
         name: route.route_short_name,
         color: route.route_color,
       })),
